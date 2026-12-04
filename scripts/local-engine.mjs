@@ -23,14 +23,15 @@ async function upstream(engine, path, signal, init = {}) {
 function workflowSlots(graph, count) {
   const nodes = Object.entries(graph);
   const prompts = nodes.filter(([,n]) => n._meta?.title === 'PoseWear Prompt').map(([,n]) => n);
+  const dynamicGuider = nodes.find(([,n]) => n._meta?.title === 'PoseWear DynamicRefs')?.[1] || null;
   const images = nodes.filter(([,n]) => /^PoseWear Image \d+$/.test(n._meta?.title))
     .map(([,n]) => ({node:n,index:Number(n._meta.title.split(' ').at(-1))})).sort((a,b)=>a.index-b.index);
   const outputs = nodes.filter(([,n])=>n._meta?.title==='PoseWear Output');
   if (!prompts.length || prompts.some(n=>typeof n.inputs?.text!=='string') || outputs.length!==1)
     throw Error('The workflow needs a text node named PoseWear Prompt and one image output named PoseWear Output.');
-  if (images.length!==count || images.some((it,i)=>it.index!==i+1 || it.node.class_type!=='LoadImage'))
+  if (!dynamicGuider && (images.length!==count || images.some((it,i)=>it.index!==i+1 || it.node.class_type!=='LoadImage')))
     throw Error(`Workflow expects ${images.length} numbered LoadImage reference(s); selection has ${count}.`);
-  return {prompts, images, output:outputs[0][0]};
+  return {prompts, images, output:outputs[0][0], dynamicGuider};
 }
 async function comfyImage(engine, form, signal) {
   const graph = JSON.parse(await readFile(engine.workflow,'utf8'));
@@ -49,14 +50,44 @@ async function comfyImage(engine, form, signal) {
       for (const node of sizes) Object.assign(node.inputs,{width,height});
     }
   }
-  for (const n of Object.values(graph)) if(n._meta?.title==='PoseWear Seed') n.inputs.seed=randomInt(0,2**32);
+  for (const n of Object.values(graph)) if(n._meta?.title==='PoseWear Seed') n.inputs['noise_seed' in (n.inputs||{})?'noise_seed':'seed']=randomInt(0,2**32);
   const id = randomUUID();
-  for (const {node,index} of slots.images) {
-    const upload = new FormData();
-    upload.set('image',refs[index-1],`posewear-${id}-${index}.jpg`);
-    const saved = await (await upstream(engine,'/upload/image',signal,{method:'POST',body:upload})).json();
-    if (!saved.name) throw Error('ComfyUI did not return an input filename.');
-    node.inputs.image=[saved.subfolder,saved.name].filter(Boolean).join('/');
+  if (slots.dynamicGuider) {
+    const vaeNode = Object.values(graph).find(n => n.class_type === 'VAEDecode');
+    const vaeRef = vaeNode?.inputs?.vae;
+    if (!vaeRef) throw Error('Dynamic workflow requires a VAEDecode node with a vae connection.');
+    let posRef = slots.dynamicGuider.inputs.positive;
+    let negRef = slots.dynamicGuider.inputs.negative;
+    const mp = refs.length <= 2 ? 0.85 : refs.length <= 4 ? 0.65 : 0.5;
+    for (let i = 0; i < refs.length; i++) {
+      const upload = new FormData();
+      upload.set('image', refs[i], `posewear-${id}-${i + 1}.jpg`);
+      const saved = await (await upstream(engine, '/upload/image', signal, { method: 'POST', body: upload })).json();
+      if (!saved.name) throw Error('ComfyUI did not return an input filename.');
+      const filename = [saved.subfolder, saved.name].filter(Boolean).join('/');
+      const loadId = `dyn_load_${i + 1}`;
+      const scaleId = `dyn_scale_${i + 1}`;
+      const vaeId = `dyn_vae_${i + 1}`;
+      const posId = `dyn_pos_${i + 1}`;
+      const negId = `dyn_neg_${i + 1}`;
+      graph[loadId] = { class_type: 'LoadImage', inputs: { image: filename } };
+      graph[scaleId] = { class_type: 'ImageScaleToTotalPixels', inputs: { image: [loadId, 0], upscale_method: 'lanczos', megapixels: mp, resolution_steps: 16 } };
+      graph[vaeId] = { class_type: 'VAEEncode', inputs: { pixels: [scaleId, 0], vae: vaeRef } };
+      graph[posId] = { class_type: 'ReferenceLatent', inputs: { conditioning: posRef, latent: [vaeId, 0] } };
+      graph[negId] = { class_type: 'ReferenceLatent', inputs: { conditioning: negRef, latent: [vaeId, 0] } };
+      posRef = [posId, 0];
+      negRef = [negId, 0];
+    }
+    slots.dynamicGuider.inputs.positive = posRef;
+    slots.dynamicGuider.inputs.negative = negRef;
+  } else {
+    for (const {node,index} of slots.images) {
+      const upload = new FormData();
+      upload.set('image',refs[index-1],`posewear-${id}-${index}.jpg`);
+      const saved = await (await upstream(engine,'/upload/image',signal,{method:'POST',body:upload})).json();
+      if (!saved.name) throw Error('ComfyUI did not return an input filename.');
+      node.inputs.image=[saved.subfolder,saved.name].filter(Boolean).join('/');
+    }
   }
   const job=await (await upstream(engine,'/prompt',signal,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({prompt:graph,client_id:id})})).json();
   if(!job.prompt_id) throw Error('ComfyUI did not accept the workflow.');
@@ -84,7 +115,7 @@ export async function localRequest(engine,request) {
   const url=new URL(request.url);
   if (request.headers.get('x-posewear-local')!=='1' || (request.method==='POST' && request.headers.get('origin')!==url.origin))
     return new Response(null,{status:403});
-  const signal=AbortSignal.any([request.signal,AbortSignal.timeout(180000)]);
+  const signal=AbortSignal.any([request.signal,AbortSignal.timeout(600000)]);
   try {
     if(url.pathname==='/api/local/status' && request.method==='GET') {
       const path=engine.name==='comfyui'?'/system_stats':'/v1/models';

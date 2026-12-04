@@ -212,6 +212,7 @@
       <div id="active"></div>
       <button id="clearAll" class="ghost sm" hidden>清空全部</button>
       <span class="sp"></span>
+      <button id="addResBtn" class="pri sm" type="button" hidden>＋ 添加服装</button>
       <span id="favTools" hidden>
         <button id="exp" class="sm">导出收藏</button>
         <button id="imp" class="sm">导入</button>
@@ -281,6 +282,14 @@
             </div>
             <div class="persons" id="wbPersons"></div>
             <button class="empty0" id="wbPortraitPick" data-pick="portrait"><span><b>选择人物</b></span></button>
+            <label class="tg mt">
+              <input type="checkbox" id="wbMale">
+              <span><b>生成男性角色</b><small>默认女性；勾选后按男性体型与特征生成（自动适配姿势）</small></span>
+            </label>
+            <label class="tg mt">
+              <input type="checkbox" id="wbFaceOnly">
+              <span><b>仅替换人脸（保留服装图姿势与背景）</b><small>选 1 个人物 + 1 套带姿势的服装图即可，无需选姿势或清理手脚</small></span>
+            </label>
             <details id="wbChar">
               <summary>模特类型</summary>
               <div class="chips" id="wbChars"></div>
@@ -294,6 +303,7 @@
               <b id="s2T">服装</b>
               <span class="sp"></span>
               <button class="lnk pick-more" data-pick="costume" hidden>从库中选</button>
+              <button class="lnk" id="wbAddRes" type="button" hidden title="上传并标准化入库">入库</button>
               <label class="lnk upload-link" tabindex="0" role="button" title="上传服装图" aria-label="上传服装图">上传<input type="file" id="wbGFile" accept="image/*" multiple hidden></label>
             </div>
             <div class="slot" id="wbG"></div>
@@ -303,6 +313,8 @@
             <div class="sh">
               <svg class="material-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="13" cy="4" r="2"/><path d="m5 11 5-3 4 1 5-2M12 9l-1 6-5 5m5-5 4 1 2 5"/></svg>
               <b id="s3T">姿势</b>
+              <span class="sp"></span>
+              <button class="lnk" id="wbAddPoseRes" type="button" hidden title="上传参考照并提取深度姿势">入库</button>
               <span class="sp"></span>
               <button class="lnk pick-more" data-pick="pose" hidden>从库中选</button>
             </div>
@@ -769,6 +781,44 @@
         <dt><kbd>Esc</kbd></dt><dd>关闭</dd>
       </dl>
       <button class="pri" data-close>知道了</button>
+    </div>
+  </div>
+
+  <!-- Local Custom Resource Upload & AI Cleanse Modal -->
+  <div id="upRes" class="dlg" hidden role="dialog" aria-modal="true" aria-labelledby="upResT">
+    <div class="dlb" style="max-width:440px">
+      <div class="sh" style="margin-bottom:12px">
+        <b id="upResT">添加服装到本机素材库</b>
+        <span class="sp"></span>
+        <button id="upResX" class="icon" type="button" aria-label="关闭">✕</button>
+      </div>
+      <label class="fld" style="margin-bottom:10px">
+        <span>选择商品图片</span>
+        <input id="upResFile" type="file" accept="image/*">
+      </label>
+      <div id="upResPrevW" hidden style="margin:10px 0;text-align:center;background:var(--bg2,#f6f6f7);border-radius:10px;padding:8px">
+        <img id="upResPrev" alt="预览图" style="max-height:220px;max-width:100%;border-radius:8px;object-fit:contain">
+      </div>
+      <label class="fld" id="upResKindW" hidden style="margin-bottom:10px">
+        <span>姿势格式</span>
+        <select id="upResKind">
+          <option value="pose">线稿姿势（Line Art 人偶）</option>
+          <option value="depth">深度姿势（Depth Map 3D）</option>
+        </select>
+      </label>
+      <label class="fld" style="margin-bottom:10px">
+        <span>名称（可选）</span>
+        <input id="upResTitle" type="text" maxlength="80" placeholder="留空自动编号，如 MY-C0001">
+      </label>
+      <label class="tg mt" style="margin-bottom:12px">
+        <input type="checkbox" id="upResCleanse" checked>
+        <span><b>AI 标准化清理（ComfyUI）</b><small>自动去除人物与杂乱背景，转为白底隐形人台服装图；若原图已干净可取消勾选</small></span>
+      </label>
+      <p id="upResMsg" class="fine" style="min-height:18px;margin-bottom:10px"></p>
+      <div class="sh" style="justify-content:flex-end;gap:8px">
+        <button id="upResCancel" class="ghost sm" type="button">取消</button>
+        <button id="upResGo" class="pri sm" type="button">处理并保存</button>
+      </div>
     </div>
   </div>
 

@@ -3,6 +3,7 @@ dist/
 dist-assets/
 assets-raw/
 raw/
+local-cache/
 # 依赖与本地状态
 node_modules/
 .wrangler/

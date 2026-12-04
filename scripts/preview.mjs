@@ -6,33 +6,100 @@ import { Readable } from 'node:stream';
 import { catalogIndex, catalogNames, publishedSite, readCatalog } from './catalog-source.mjs';
 import { onRequest } from '../functions/api/proxy.js';
 import { localEngine, localRequest } from './local-engine.mjs';
+import { handleLocalResourceRequest, readCustomItemsByCatalog } from './local-resources.mjs';
 const engine = localEngine(process.env);
 
 const root = fileURLToPath(new URL('../src/', import.meta.url));
 const stagedPages = process.env.POSEWEAR_STAGING || fileURLToPath(new URL('../dist/', import.meta.url));
+const offlineDir = process.env.POSEWEAR_OFFLINE_DIR ? path.resolve(process.env.POSEWEAR_OFFLINE_DIR) : '';
+const offlineStrict = process.env.POSEWEAR_OFFLINE_STRICT === '1';
 const release = new URL(publishedSite).origin;
 const media = 'https://pwimg.0vo.pro';
 const port = Number(process.env.PORT || 8787);
 const mime = {'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml',
-  '.png':'image/png','.webmanifest':'application/manifest+json','.json':'application/json'};
+  '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp',
+  '.webmanifest':'application/manifest+json','.json':'application/json'};
 const catalogs = catalogNames;
 let snapshot;
 const statNames = {poses:'pose',depths:'depth',costumes:'cos',anime:'ani',portraits:'por',expressions:'exp',
   hair:'hair',dynasties:'dyn',scenes:'scene',lights:'light',props:'prop',furniture:'furn'};
+function safeJoin(base, rel) {
+  const full = path.resolve(base, rel);
+  return full.startsWith(base + path.sep) ? full : null;
+}
+function rewriteExternalUrls(text) {
+  return text.replace(/https:\/\/([a-z0-9.-]+)\//gi, '/_ext/$1/');
+}
+async function mergeCustomCatalog(name, rawText, rewriteExt) {
+  const custom = await readCustomItemsByCatalog(offlineDir, name);
+  const baseText = rewriteExt ? rewriteExternalUrls(rawText) : rawText;
+  if (!custom.length) {
+    const parsed = JSON.parse(baseText);
+    const items = Array.isArray(parsed) ? parsed : (parsed.items || []);
+    return { text: baseText, items };
+  }
+  const parsed = JSON.parse(baseText);
+  if (Array.isArray(parsed)) {
+    const merged = [...custom, ...parsed];
+    return { text: JSON.stringify(merged), items: merged };
+  }
+  const mergedItems = [...custom, ...(parsed.items || [])];
+  return { text: JSON.stringify({ ...parsed, items: mergedItems }), items: mergedItems };
+}
+async function discoverLocal() {
+  const data = new Map(), counts = {};
+  for (const name of catalogs) {
+    const raw = await fs.readFile(path.join(offlineDir, 'catalogs', name + '.json'), 'utf8');
+    const { text, items } = await mergeCustomCatalog(name, raw, true);
+    if (!items.length) throw new Error('Empty local catalog: ' + name);
+    const publicItems = items.filter(item => !item.a);
+    const key = statNames[name];
+    if (key) counts[key] = [publicItems.length, items.length];
+    data.set(name, text);
+  }
+  return {data,counts};
+}
 async function discover() {
+  if (offlineDir) {
+    try { return await discoverLocal(); }
+    catch (e) { if (offlineStrict) throw e; }
+  }
   const index = await catalogIndex(process.env.POSEWEAR_CATALOG_URL || publishedSite);
   const data = new Map(), counts = {};
   for (let i = 0; i < catalogs.length; i += 4) {
     await Promise.all(catalogs.slice(i,i+4).map(async name => {
-      const {text,items} = await readCatalog(index,name);
+      const {text: raw} = await readCatalog(index,name);
+      const {text, items} = await mergeCustomCatalog(name, raw, Boolean(offlineDir));
       if (!items.length) throw new Error('Empty catalog: '+name);
       const publicItems = items.filter(item => !item.a);
       const key = statNames[name];
       if (key) counts[key] = [publicItems.length, items.length];
-      data.set(name,text);
+      data.set(name, text);
     }));
   }
   return {data,counts};
+}
+async function serveCachedAsset(res, filePath, upstreamUrl, method) {
+  if (!filePath) return res.writeHead(400).end();
+  try {
+    const buf = await fs.readFile(filePath);
+    const ct = mime[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+    res.writeHead(200, {'content-type': ct, 'cache-control': 'public, max-age=31536000, immutable'});
+    res.end(method === 'HEAD' ? undefined : buf);
+    return;
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  if (offlineStrict || !upstreamUrl) return res.writeHead(404).end();
+  const r = await fetch(upstreamUrl, { method: 'GET' });
+  if (!r.ok) return res.writeHead(r.status).end();
+  const buf = Buffer.from(await r.arrayBuffer());
+  const ct = r.headers.get('content-type') || mime[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+  fs.mkdir(path.dirname(filePath), { recursive: true })
+    .then(() => fs.writeFile(filePath + '.part', buf).then(() => fs.rename(filePath + '.part', filePath)))
+    .catch(() => {});
+  res.writeHead(200, {'content-type': ct, 'cache-control': 'public, max-age=31536000, immutable'});
+  res.end(method === 'HEAD' ? undefined : buf);
 }
 function publishedSnapshot() {
   snapshot ??= discover().catch(error => { snapshot = undefined; throw error; });
@@ -58,6 +125,16 @@ const server = http.createServer(async (req,res) => {
     const currentPort = server.address().port;
     if (!['127.0.0.1:'+currentPort,'localhost:'+currentPort].includes(req.headers.host)) return res.writeHead(400).end();
     const u = new URL(req.url, 'http://'+req.headers.host);
+    if (u.pathname === '/api/local/resources' || u.pathname.startsWith('/api/local/resources/')) {
+      const controller = new AbortController();
+      res.once('close',()=>{ if(!res.writableEnded) controller.abort(); });
+      const request = new Request(u,{method:req.method,headers:req.headers,signal:controller.signal,
+        ...(req.method==='POST'?{body:Readable.toWeb(req),duplex:'half'}:{})});
+      const reply = await handleLocalResourceRequest(engine, offlineDir, request, () => { snapshot = undefined; });
+      res.writeHead(reply.status,Object.fromEntries(reply.headers));
+      if(reply.body) streamOut(res, reply.body); else res.end();
+      return;
+    }
     if (u.pathname.startsWith('/api/local/')) {
       const controller = new AbortController();
       res.once('close',()=>{ if(!res.writableEnded) controller.abort(); });
@@ -98,10 +175,45 @@ const server = http.createServer(async (req,res) => {
           const preset = engine.preset ? ' data-local-preset="1"' : '';
           content = content.toString().replace('<html ',`<html data-local-engine="${engine.name}"${preset} `);
         }
-        if (rel === 'app.js') content = content.toString().replace("const AH='';","const AH='"+media+"/';");
+        if (rel === 'app.js' && !offlineDir) content = content.toString().replace("const AH='';","const AH='"+media+"/';");
         res.writeHead(200,{'content-type':mime[path.extname(rel)] || 'application/octet-stream','cache-control':'no-store'}).end(content);
         return;
       } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
+    if (u.pathname.startsWith('/_custom/')) {
+      const relCustom = decodeURIComponent(u.pathname.slice('/_custom/'.length));
+      const baseCustom = path.join(offlineDir || path.resolve('local-cache'), 'custom');
+      const filePath = safeJoin(baseCustom, relCustom);
+      if (!filePath) return res.writeHead(400).end();
+      try {
+        const buf = await fs.readFile(filePath);
+        const ct = mime[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+        res.writeHead(200, {'content-type': ct, 'cache-control': 'no-store'});
+        res.end(req.method === 'HEAD' ? undefined : buf);
+      } catch (e) {
+        if (e.code === 'ENOENT') return res.writeHead(404).end();
+        throw e;
+      }
+      return;
+    }
+    if (offlineDir) {
+      if (u.pathname.startsWith('/_ext/')) {
+        const rest = decodeURIComponent(u.pathname.slice('/_ext/'.length));
+        const slash = rest.indexOf('/');
+        if (slash > 0) {
+          const host = rest.slice(0, slash), restPath = rest.slice(slash);
+          const filePath = safeJoin(path.join(offlineDir, 'ext'), rest);
+          await serveCachedAsset(res, filePath, `https://${host}${restPath}`, req.method);
+          return;
+        }
+      }
+      if (/^\/(?:[a-z]\/(?:t|m|i)\/[\w.%/-]+|o\/[a-z]\/[\w.%/-]+)$/.test(u.pathname)) {
+        const relMedia = decodeURIComponent(u.pathname.slice(1));
+        const filePath = safeJoin(path.join(offlineDir, 'media'), relMedia);
+        const upstreamBase = /^\/(?:[a-z]\/t\/|o\/)/.test(u.pathname) ? media : release;
+        await serveCachedAsset(res, filePath, upstreamBase + u.pathname, req.method);
+        return;
+      }
     }
     // Static pages use the theme asset from the same build as their HTML.
     if (/^\/assets\/theme\.[0-9a-f]{10}\.js$/.test(u.pathname)) {
@@ -144,4 +256,5 @@ const server = http.createServer(async (req,res) => {
     res.end('Preview unavailable: '+error.message);
   }
 });
+server.requestTimeout = 600000;
 server.listen(port,'127.0.0.1',() => console.log('PoseWear: http://127.0.0.1:'+server.address().port+'/'));

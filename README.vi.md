@@ -116,7 +116,7 @@ Mỗi tư thế đều có cặp **phác thảo nét vẽ** và **bản đồ đ
 | Cách dùng | Phù hợp khi | Cơ chế hoạt động |
 | :--- | :--- | :--- |
 | **API Key đám mây** | Muốn dùng ngay các mô hình chỉnh sửa đa ảnh mạnh nhất | Hỗ trợ OpenAI, Gemini, Seedream hoặc bất kỳ relay tương thích OpenAI / Gemini / xAI nào. Gửi trực tiếp từ trình duyệt hoặc qua proxy của trang (relay tùy chỉnh hỗ trợ `http`/`https` và mọi cổng). |
-| **Engine cục bộ** | Ưu tiên riêng tư tuyệt đối, không tốn phí API | Kết nối trực tiếp **ComfyUI** hoặc **stable-diffusion.cpp** (`sd-server`) chạy trên máy của bạn — ảnh không rời khỏi thiết bị. Hỗ trợ workflow đơn ảnh dựng sẵn và workflow ComfyUI đa ảnh tùy chỉnh. [Hướng dẫn thiết lập →](docs/local-engines.md) |
+| **Engine cục bộ** | Ưu tiên riêng tư tuyệt đối, không tốn phí API | Kết nối trực tiếp **ComfyUI** hoặc **stable-diffusion.cpp** (`sd-server`) chạy trên máy của bạn — ảnh không rời khỏi thiết bị. Hỗ trợ workflow đơn ảnh dựng sẵn và workflow ComfyUI đa ảnh tùy chỉnh. [Hướng dẫn thiết lập →](docs/local-engines_vi.md) |
 | **AI Agent (MCP)** | Giao cho Codex / Claude tự tìm ảnh tham chiếu | Kèm máy chủ MCP stdio chỉ đọc và Skill chọn ảnh để agent tự tra cứu 12 thư viện, chọn đúng góc chụp và lắp prompt kèm đường dẫn ảnh. [Tài liệu MCP →](mcp/README.md) |
 
 ```sh
@@ -140,6 +140,15 @@ npm start
 ```
 
 Mở `http://127.0.0.1:8787/`. Duyệt thư viện, lưu yêu thích và sao chép prompt đều không cần tài khoản hay API Key; danh mục công khai được nạp ở lần mở đầu và hình ảnh tải theo nhu cầu.
+
+### Khởi chạy nhanh 1-click trên macOS (PoseWear + ComfyUI)
+
+Nếu dùng kèm **ComfyUI** cục bộ (mặc định nạp workflow 3 ảnh tham chiếu **FLUX.2 Klein 4B**), bạn có thể nhấn đúp trực tiếp 2 tệp trong thư mục gốc dự án (hoặc kéo vào Dock):
+
+- **`start-posewear-comfyui.command`**: tự khởi chạy ComfyUI (`127.0.0.1:8188`), khởi chạy PoseWear (`127.0.0.1:8787`) gắn sẵn workflow đa ảnh, rồi tự mở trình duyệt tới `http://127.0.0.1:8787/#studio`.
+- **`stop-posewear-comfyui.command`**: dừng đồng thời cả PoseWear và ComfyUI.
+
+Log chạy nền được lưu tại `/tmp/posewear-comfyui.log` và `/tmp/posewear-preview.log`. Xem thêm chi tiết cấu hình ComfyUI tại [docs/local-engines_vi.md](docs/local-engines_vi.md).
 
 - **Không tài khoản**: không đăng ký, không theo dõi phía máy chủ
 - **Lưu hoàn toàn trên máy**: yêu thích, cài đặt và API Key chỉ nằm trong `localStorage`; lịch sử tạo ảnh nằm trong IndexedDB

@@ -54,9 +54,14 @@
 
   const ok = it => it && (st.adult || !it.a);
 
-  function load(type) {
+  function load(type, force) {
+    if (force) {
+      delete LOAD[type];
+      const prefix = PFX[type];
+      for (const k of Object.keys(ITEMS)) if (k.startsWith(prefix)) delete ITEMS[k];
+    }
     if (LOAD[type]) return LOAD[type];
-    LOAD[type] = fetch(CATALOG_FILES[type])
+    LOAD[type] = fetch(CATALOG_FILES[type], force ? { cache: 'no-store' } : undefined)
       .then(res => {
         if (!res.ok) throw Error(res.status);
         return res.json();
@@ -80,6 +85,15 @@
         throw err;
       });
     return LOAD[type];
+  }
+
+  async function reloadCatalog(type) {
+    await load(type, true);
+    if (st.tab === type || st.tab === 'fav' || st.tab === 'recent') {
+      drawFilters();
+      apply();
+    }
+    tray();
   }
 
   function counterpartType(item) {
@@ -424,7 +438,7 @@
         `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15-6l2 2m0-5v5h-5M21 12a9 9 0 0 1-15 6l-2-2m0 5v-5h5"/></svg>` +
         `<em class="flip-hint" aria-hidden="true">${hint}</em></button>`
       : `<span class="badge">${esc(it.no)}</span>`;
-    return `<div class="card-badges">${number}${it.a ? '<span class="badge age">18+</span>' : ''}</div>`;
+    return `<div class="card-badges">${number}${it.custom ? '<span class="badge">自传</span>' : ''}${it.a ? '<span class="badge age">18+</span>' : ''}</div>`;
   }
 
   function loadCardPairs() {
@@ -1353,6 +1367,14 @@
     if (!openId) history.replaceState(null, '', '#' + t);
 
     $('#rand').hidden = t === 'fav' || t === 'recent';
+    if ($('#addResBtn')) {
+      const canAdd = Boolean(document.documentElement.dataset.localEngine && ['costume', 'depth', 'pose'].includes(t));
+      $('#addResBtn').hidden = !canAdd;
+      if (canAdd) {
+        $('#addResBtn').textContent = t === 'costume' ? '＋ 添加服装' : '＋ 添加姿势';
+        $('#addResBtn').dataset.resType = t;
+      }
+    }
     $('#favTools').hidden = t !== 'fav';
     $('#clrRec').hidden = t !== 'recent';
     $('#sort').hidden = t === 'recent';
@@ -2018,7 +2040,7 @@
       `${st.lang === 'en' ? enBox + zhBox : zhBox + enBox}` +
       `${hasAng ? '' : it.type === 'portrait' ? `<div class="jp">日文原名：${esc(it.ja)}</div>` : `<div class="jp">原始关键词：${esc(it.kw)}</div>`}` +
       `<div class="mact"><button data-x="fav" class="${isFav ? 'on' : ''}" aria-label="${isFav ? '取消收藏' : '收藏'}">${isFav ? '♥' : '♡'}</button><button data-x="share">分享</button>${isDepth ? '' : `<button data-x="try" class="pri">${tryLabel(it)}</button>`}</div>` +
-      `<div class="acts"><button data-x="fav">${isFav ? '♥ 已收藏' : '♡ 收藏'}</button><button data-x="sel" class="${isSel ? '' : 'pri'}">${isSel ? '✓ 已在组合中' : '＋ 加入组合'}</button>${isDepth ? '' : `<button data-x="try">${tryLabel(it)}</button>`}<button data-x="share">分享链接</button>${downloadActs}</div>` +
+      `<div class="acts"><button data-x="fav">${isFav ? '♥ 已收藏' : '♡ 收藏'}</button><button data-x="sel" class="${isSel ? '' : 'pri'}">${isSel ? '✓ 已在组合中' : '＋ 加入组合'}</button>${isDepth ? '' : `<button data-x="try">${tryLabel(it)}</button>`}<button data-x="share">分享链接</button>${downloadActs}${document.documentElement.dataset.localEngine && ['costume', 'anime', 'dynasty'].includes(it.type) && !it.cleansed ? '<button data-x="cleansecos">AI 去手脚标准化</button>' : ''}${it.custom && document.documentElement.dataset.localEngine ? '<button data-x="delres" class="ghost">删除此资源</button>' : ''}</div>` +
       `<div id="lbSim"></div>` +
       `<p class="mu lb-keys"><kbd>←</kbd><kbd>→</kbd>切换　${hasAng ? '<kbd>↑</kbd><kbd>↓</kbd>角度　' : ''}<kbd>Z</kbd>缩放　<kbd>H</kbd>镜像　<kbd>G</kbd>参考线　${isPose || isDepth ? '<kbd>V</kbd>对比　' : '<kbd>B</kbd>灰度　'}<kbd>F</kbd>收藏　<kbd>A</kbd>组合　<kbd>C</kbd>复制　<kbd>S</kbd>分享</p>` +
       sourceCredit;
@@ -2073,6 +2095,60 @@
     if (btn.dataset.x === 'try') {
       lbClose(!!STUDIO_SLOT[it.type]);
       useReference(it);
+    }
+    if (btn.dataset.x === 'cleansecos') {
+      btn.disabled = true;
+      const oldText = btn.textContent;
+      btn.textContent = '正在清理手脚…';
+      fetch(ath(big(it)))
+        .then(r => { if (!r.ok) throw Error('无法读取原图'); return r.blob(); })
+        .then(blob => {
+          const form = new FormData();
+          form.set('type', 'costume');
+          form.set('title', `${title(it)} (净版)`);
+          form.set('cleanse', '1');
+          form.set('image', blob, `${it.id}.webp`);
+          return fetch('/api/local/resources', {
+            method: 'POST',
+            headers: { 'x-posewear-local': '1' },
+            body: form,
+          });
+        })
+        .then(async res => {
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw Error(data.error || '清理失败');
+          await reloadCatalog('costume');
+          toast(`已生成无手脚净版服装：${data.item?.ti || data.item?.id || ''}`);
+          btn.textContent = '✓ 已生成净版';
+        })
+        .catch(err => {
+          btn.disabled = false;
+          btn.textContent = oldText;
+          toast(err.message || '清理失败');
+        });
+    }
+    if (btn.dataset.x === 'delres' && it.custom) {
+      if (!confirm(`确定删除自定义资源「${title(it)}」吗？`)) return;
+      btn.disabled = true;
+      fetch(`/api/local/resources/${encodeURIComponent(it.type)}/${encodeURIComponent(it.id)}`, {
+        method: 'DELETE',
+        headers: { 'x-posewear-local': '1' },
+      })
+        .then(async res => {
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw Error(data.error || '删除失败');
+          st.fav.delete(it.k);
+          st.sel = st.sel.filter(k => k !== it.k);
+          SV('fav', [...st.fav]);
+          SV('sel', st.sel);
+          lbClose();
+          await reloadCatalog(it.type);
+          toast('已删除自定义资源');
+        })
+        .catch(err => {
+          btn.disabled = false;
+          toast(err.message || '删除失败');
+        });
     }
   };
 
@@ -2320,8 +2396,123 @@
     addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
   }
 
+  // ---------- Local Custom Resource Upload & AI Cleanse ----------
+  let upResType = 'costume';
+  let upResBusy = false;
+  let upResPrevUrl = '';
+  const upResDlg = $('#upRes');
+  if ($('#wbAddRes') && document.documentElement.dataset.localEngine) {
+    $('#wbAddRes').hidden = false;
+  }
+  if ($('#wbAddPoseRes') && document.documentElement.dataset.localEngine) {
+    $('#wbAddPoseRes').hidden = false;
+  }
+  function syncUpResCopy(type) {
+    upResType = type;
+    const isPose = type === 'pose';
+    const isDepth = type === 'depth';
+    if ($('#upResKindW')) $('#upResKindW').hidden = !(isPose || isDepth);
+    if ($('#upResKind') && (isPose || isDepth)) $('#upResKind').value = type;
+    $('#upResT').textContent = isPose
+      ? '提取线稿姿势到本机素材库'
+      : isDepth
+        ? '提取深度姿势到本机素材库'
+        : '添加服装到本机素材库';
+    $('#upResTitle').placeholder = isPose
+      ? '留空自动编号，如 MY-P0001（如：并腿站姿）'
+      : isDepth
+        ? '留空自动编号，如 MY-D0001（如：并腿站姿）'
+        : '留空自动编号，如 MY-C0001';
+    const sub = $('#upResCleanse')?.parentElement?.querySelector('small');
+    if (sub) {
+      sub.textContent = isPose
+        ? '自动去除帽子、头发与衣物，转为标准白底黑线人偶姿势稿；若原图已是线稿可取消勾选'
+        : isDepth
+          ? '自动去除帽子、头发与衣物，转为标准黑底 3D 人偶深度姿势图；若原图已是深度图可取消勾选'
+          : '自动去除人物与杂乱背景，转为白底隐形人台服装图；若原图已干净可取消勾选';
+    }
+  }
+  function openResourceUpload(type = 'costume') {
+    if (!upResDlg) return;
+    syncUpResCopy(type);
+    $('#upResFile').value = '';
+    $('#upResTitle').value = '';
+    $('#upResCleanse').checked = true;
+    $('#upResMsg').textContent = '';
+    $('#upResMsg').className = 'fine';
+    $('#upResPrevW').hidden = true;
+    if (upResPrevUrl) { URL.revokeObjectURL(upResPrevUrl); upResPrevUrl = ''; }
+    upResDlg.hidden = false;
+    document.body.style.overflow = 'hidden';
+    $('#upResFile').focus();
+  }
+  if ($('#upResKind')) $('#upResKind').onchange = e => syncUpResCopy(e.target.value);
+  function closeResourceUpload() {
+    if (!upResDlg || upResBusy) return;
+    upResDlg.hidden = true;
+    document.body.style.overflow = '';
+    if (upResPrevUrl) { URL.revokeObjectURL(upResPrevUrl); upResPrevUrl = ''; }
+  }
+  if ($('#addResBtn')) $('#addResBtn').onclick = () => openResourceUpload($('#addResBtn').dataset.resType || 'costume');
+  if ($('#wbAddRes')) $('#wbAddRes').onclick = () => openResourceUpload('costume');
+  if ($('#wbAddPoseRes')) $('#wbAddPoseRes').onclick = () => openResourceUpload('depth');
+  if ($('#upResX')) $('#upResX').onclick = closeResourceUpload;
+  if ($('#upResCancel')) $('#upResCancel').onclick = closeResourceUpload;
+  if (upResDlg) {
+    upResDlg.addEventListener('click', e => { if (e.target === upResDlg) closeResourceUpload(); });
+    $('#upResFile').onchange = e => {
+      const file = e.target.files?.[0];
+      if (upResPrevUrl) { URL.revokeObjectURL(upResPrevUrl); upResPrevUrl = ''; }
+      if (!file) { $('#upResPrevW').hidden = true; return; }
+      upResPrevUrl = URL.createObjectURL(file);
+      $('#upResPrev').src = upResPrevUrl;
+      $('#upResPrevW').hidden = false;
+      $('#upResMsg').textContent = '';
+    };
+    $('#upResGo').onclick = async () => {
+      if (upResBusy) return;
+      const file = $('#upResFile').files?.[0];
+      const msgEl = $('#upResMsg');
+      if (!file) { msgEl.textContent = '请先选择一张图片'; msgEl.className = 'fine bad'; return; }
+      const cleanse = $('#upResCleanse').checked;
+      upResBusy = true;
+      $('#upResGo').disabled = true;
+      $('#upResCancel').disabled = true;
+      msgEl.className = 'fine';
+      msgEl.textContent = cleanse ? '正在调用 ComfyUI 标准化清理（约 40–60 秒）…' : '正在保存图片…';
+      try {
+        const form = new FormData();
+        form.set('type', upResType);
+        form.set('image', file, file.name || 'upload.png');
+        form.set('title', $('#upResTitle').value.trim());
+        form.set('cleanse', cleanse ? '1' : '0');
+        const res = await fetch('/api/local/resources', {
+          method: 'POST',
+          headers: { 'x-posewear-local': '1' },
+          body: form,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw Error(data.error || ('HTTP ' + res.status));
+        await reloadCatalog(upResType);
+        upResBusy = false;
+        $('#upResGo').disabled = false;
+        $('#upResCancel').disabled = false;
+        closeResourceUpload();
+        toast(`已保存到${upResType === 'pose' ? '姿势库' : upResType === 'depth' ? '深度姿势库' : '服装库'}：${data.item?.ti || data.item?.no || data.item?.id || ''}`);
+      } catch (err) {
+        upResBusy = false;
+        $('#upResGo').disabled = false;
+        $('#upResCancel').disabled = false;
+        msgEl.className = 'fine bad';
+        msgEl.textContent = err.message || '保存失败';
+      }
+    };
+  }
+
   window.APP = {
     ok,
+    reloadCatalog,
+    openResourceUpload,
     counterpartType,
     poseCounterpart,
     cardFace,

@@ -91,6 +91,8 @@
     bm: LS('wbBm') || 'each',
     pl: LS('wbPl') || 'en',
     keepBg: LS('wbKeepBg') ?? true,
+    male: LS('wbMale') ?? false,
+    faceOnly: LS('wbFaceOnly') ?? false,
     busy: null,
     dirty: false,
     results: [],
@@ -221,7 +223,7 @@
       (isTwoPerson ? '——双人姿势，人数与相对位置需与参考图一致' : '');
   }
 
-  function poseInstructions(groups, poseNumbers, en, sheet) {
+  function poseInstructions(groups, poseNumbers, en, sheet, hasOtherRefs, isMale) {
     const roleOf = ref => {
       const depth = A.ITEMS[ref.k].type === 'depth';
       const kind = en ? (depth ? 'depth map' : 'pose sketch') : (depth ? '深度图' : '姿势线稿');
@@ -245,6 +247,23 @@
     }
     if (types.has('depth')) {
       guides.push(en ? 'Use the depth map for near/far relationships and occlusion. Render natural colors and lighting.' : '按深度图还原肢体前后关系和遮挡，成图使用自然色彩与光照。');
+    }
+    if (hasOtherRefs) {
+      const poseItems = groups.flat().map(ref => A.ITEMS[ref.k]).filter(Boolean);
+      const poseMeta = poseItems.map(it => `${it.cat || ''} ${it.zh || ''} ${it.en || ''}`).join(' ');
+      const elevatedSeat = /\b(chair|stool|bench|sofa|couch|bed|desk|table|ledge)\b|椅子|凳|沙发|床|桌/i.test(poseMeta);
+      const floorPose = /坐姿|侧坐|鸭子坐|跪立|躺卧|蹲姿|趴姿|\b(sit|sitting|kneel|kneeling|crouch|squat|reclin|lying|floor|propped on)\b/i.test(poseMeta);
+      const grounding = elevatedSeat
+        ? (en ? 'Seated on a minimal neutral studio stool with natural contact shadows.' : '坐在简洁中性的影棚方凳上，带自然接触阴影。')
+        : floorPose
+          ? (en ? 'Seated directly on a clean flat studio floor with soft contact shadows.' : '直接坐在平整干净的影棚地面上，带柔和接触阴影。')
+          : (en ? 'Standing firmly on a clean flat studio floor with soft contact shadows.' : '双脚稳固站在平整干净的影棚地面上，带柔和接触阴影。');
+      const maleAdapt = isMale
+        ? (en ? ' Masculine male physique with broad shoulders and flat chest.' : ' 呈现肩宽平胸的男性体型。')
+        : '';
+      guides.push(en
+        ? `Match the exact camera angle, facing direction, and body posture of the pose reference. Natural human anatomy with two arms and two slim legs. ${grounding}${maleAdapt}`
+        : `严格保持姿势参考图的拍摄机位、朝向与身体动作。人体结构自然准确，两臂双腿修长匀称。${grounding}${maleAdapt}`);
     }
     return prefix + details.join(en ? '; ' : '；') + (en ? '. ' : '。') + guides.join(en ? ' ' : '');
   }
@@ -299,24 +318,55 @@
     const hasHairRef = state.extraRefs.some(ref => A.ITEMS[ref.k].type === 'hair');
     const lines = [];
 
+    const isMale = Boolean(state.male);
+    const manPreset = CHARS.find(c => c[0] === 'man') || ch;
+    const activeChar = isMale && state.char !== 'custom' && state.char !== 'man' ? manPreset : ch;
+    const primaryPose = np && !sheet ? groups[0]?.[0] : null;
+    const primaryPoseItem = primaryPose ? A.ITEMS[primaryPose.k] : null;
+    const primaryPoseRef = primaryPose ? poseNumbers.get(primaryPose) : null;
+
+    if (state.faceOnly && P && G && !np) {
+      if (en) {
+        const faceLines = [
+          `Keep the exact pose, body posture, complete outfit, accessories, lighting, and background from ${rG}. Replace ONLY the face, identity${hasHairRef ? '' : ', and hairstyle'} of the person in ${rG} with the ${isMale ? 'man' : 'woman'} from ${rP}, matching skin tone, head angle, and studio lighting seamlessly.`,
+        ];
+        if (E && exprItem) faceLines.push(`Expression: apply the expression (${exprItem.en}) from ${rE}.`);
+        faceLines.push(...materials);
+        if (extra) faceLines.push('Additional: ' + extra);
+        return faceLines.join('\n');
+      }
+      const faceLines = [
+        `严格保留${rG}中的人物姿势、身形、整套服装、配饰、光线与背景，仅将${rG}中人物的面部与身份${hasHairRef ? '' : '（含发型）'}替换为${rP}中的${isMale ? '男性' : '女性'}，自然匹配肤色、头部角度与光影。`,
+      ];
+      if (E && exprItem) faceLines.push(`表情：参考${rE}（${exprItem.zh}）。`);
+      faceLines.push(...materials);
+      if (extra) faceLines.push('补充：' + extra);
+      return faceLines.join('\n');
+    }
+
     if (en) {
       lines.push(
-        P
-          ? `Fashion ${tryon ? 'virtual try-on' : 'image generation'} using reference images. ${rP} ${P > 1 ? 'show' : 'shows'} the person (same individual)${G ? `; ${rG} ${G > 1 ? 'show' : 'shows'} the outfit${G > 1 ? ' pieces (top and bottom)' : ''} on an invisible mannequin` : ''}.`
-          : `Fashion image generation from reference images.${G ? ` ${rG} ${G > 1 ? 'show' : 'shows'} the outfit on an invisible mannequin.` : ''}`
+        (primaryPoseRef && primaryPoseItem ? `Full-body fashion photograph matching the exact posture, body orientation, and camera angle of ${primaryPoseRef} (${primaryPoseItem.en}). ` : '') +
+        (P
+          ? `Fashion ${tryon ? 'virtual try-on' : 'image generation'} using reference images. ${rP} ${P > 1 ? 'show' : 'shows'} the ${isMale ? 'male subject' : 'person'} (same individual)${G ? `; ${rG} ${G > 1 ? 'show' : 'shows'} the outfit${G > 1 ? ' pieces (top and bottom)' : ''} on an invisible mannequin` : ''}.`
+          : `Fashion image generation from reference images.${G ? ` ${rG} ${G > 1 ? 'show' : 'shows'} the outfit on an invisible mannequin.` : ''}`)
       );
       lines.push(
         P
-          ? `Subject: the person from the photo. Preserve their face, identity, ${hasHairRef ? '' : 'hairstyle, '}skin tone and body proportions exactly; they must stay recognisably the same adult.`
-          : `Subject: ${(state.char === 'custom' ? state.charTxt : ch[2]) || ch[2] || 'an adult model'}. Always an adult with adult proportions.`
+          ? (isMale
+            ? `Subject: the man from ${rP}, preserving his face, ${hasHairRef ? '' : 'hairstyle, '}and skin tone. Tall, lean male fashion model (182 cm, 8-head proportion) with broad shoulders, long slim legs, and slender arms.`
+            : `Subject: the woman from ${rP}, preserving her face, ${hasHairRef ? '' : 'hairstyle, '}and skin tone. Tall, slender female fashion model (174 cm, 8-head proportion) with long slim legs, slender thighs and calves, delicate ankles, and slim arms.`)
+          : (isMale
+            ? `Subject: ${(state.char === 'custom' ? state.charTxt : activeChar[2]) || activeChar[2] || 'an adult male model'}, tall lean 182 cm fashion model with long slim legs and slender arms.`
+            : `Subject: ${(state.char === 'custom' ? state.charTxt : activeChar[2]) || activeChar[2] || 'an adult female model'}, tall slender 174 cm fashion model with long slim legs and slender arms.`)
       );
       if (G) {
         const garmentText = garmentItems.length
           ? ': ' + garmentItems.map(x => x.en.replace(/^[^,]*outfit,\s*/, '')).join('; ')
           : '';
-        lines.push(`Outfit: dress the subject in the complete outfit from ${rG}, reproducing every garment faithfully — cut, color, fabric, pattern, layering, shoes and accessories${garmentText}. Replace the original clothing entirely. Never draw the mannequin or a blank body.`);
+        lines.push(`Outfit: transfer ONLY the opaque clothing, shoes, and accessories from ${rG}${garmentText} onto the subject's body, draped naturally to the pose; completely ignore any limbs, hands, or feet visible inside ${rG}.`);
       }
-      if (np) lines.push(poseInstructions(groups, poseNumbers, true, sheet));
+      if (np) lines.push(poseInstructions(groups, poseNumbers, true, sheet, Boolean(P || G), isMale));
       else if (P) lines.push('Pose: keep the original pose, framing and camera angle.');
       if (E && exprItem) {
         lines.push(`Expression: ${rE} shows the target expression (${exprItem.en}). Transfer the expression only.${P ? ' Preserve the facial features and identity from the person photo.' : ''}`);
@@ -327,21 +377,25 @@
     } else {
       lines.push(
         P
-          ? `时尚${tryon ? '虚拟试穿' : '生图'}，使用参考图。${rP}是人物照片（同一人）${G ? `；${rG}是放在隐形人台上的服装${G > 1 ? '（上装与下装）' : ''}` : ''}。`
+          ? `时尚${tryon ? '虚拟试穿' : '生图'}，使用参考图。${rP}是${isMale ? '男性人物' : '人物'}照片（同一人）${G ? `；${rG}是放在隐形人台上的服装${G > 1 ? '（上装与下装）' : ''}` : ''}。`
           : `根据参考图进行时尚生图。${G ? `${rG}是放在隐形人台上的服装。` : ''}`
       );
       lines.push(
         P
-          ? `人物：照片中的人。严格保留其面部、身份特征、${hasHairRef ? '' : '发型、'}肤色与身材比例，必须一眼认出是同一位成年人。`
-          : `人物：${(state.char === 'custom' ? state.charTxt : ch[3]) || ch[3] || '一位成年模特'}。始终为成年人比例。`
+          ? (isMale
+            ? `人物：照片中的男性。准确保留其男性面部五官、身份特征、${hasHairRef ? '' : '发型与'}肤色；身材呈现身高约 180–185cm、八头身比例的高挑修长男模体型，肩宽挺拔、双腿修长纤瘦且大腿小腿比例协调、手臂修长匀称、男性线条利落自然。`
+            : `人物：照片中的女性。准确保留其面部、身份特征、${hasHairRef ? '' : '发型与'}肤色；身材呈现身高约 172–175cm、八头身比例的高挑纤瘦女模体型，双腿修长笔直、大腿和小腿纤细匀称、脚踝纤细并与身体比例自然协调，不要粗腿，手臂纤细修长、整体轮廓挺拔优雅。`)
+          : (isMale
+            ? `人物：${(state.char === 'custom' ? state.charTxt : activeChar[3]) || activeChar[3] || '一位成年男模'}。始终呈现身高约 180–185cm、肩宽挺拔、双腿修长纤瘦且与身体比例协调的高挑男模体型。`
+            : `人物：${(state.char === 'custom' ? state.charTxt : activeChar[3]) || activeChar[3] || '一位成年女模'}。始终呈现身高约 172–175cm、双腿修长纤细、大腿小腿与身体比例协调、不要粗腿的高挑女模体型。`)
       );
       if (G) {
         const garmentText = garmentItems.length
           ? '：' + garmentItems.map(x => x.zh.replace(/[。.]$/, '')).join('；')
           : '';
-        lines.push(`服装：为人物换上${rG}中的整套服装，准确还原版型、颜色、面料、图案、叠穿、鞋袜与配饰${garmentText}。完全替换原有衣物，不要画出人台或空白身体。`);
+        lines.push(`服装：为人物换上${rG}中的整套服装，准确还原版型、颜色、面料、图案、叠穿、鞋袜与配饰${garmentText}。完全替换原有衣物，根据新姿势自然呈现衣褶与裙摆垂坠，保持布料完整不透明，不要让姿势线稿的裸体轮廓透出衣物，也不要画出人台或空白身体。`);
       }
-      if (np) lines.push(poseInstructions(groups, poseNumbers, false, sheet));
+      if (np) lines.push(poseInstructions(groups, poseNumbers, false, sheet, Boolean(P || G), isMale));
       else if (P) lines.push('姿势：保持原照片的姿势、构图和拍摄角度。');
       if (E && exprItem) {
         lines.push(`表情：${rE} 展示目标表情（${exprItem.zh}）。只迁移神态。${P ? '保留人物照片中的五官、脸型和身份。' : ''}`);
@@ -629,6 +683,8 @@
     $('#wbStyles').innerHTML = STYLES.map(s => `<button class="chip ${W.style === s[0] ? 'on' : ''}" data-style="${s[0]}">${s[1]}</button>`).join('');
     $('#wbKeepBg').checked = W.keepBg;
     $('#wbKeepBg').closest('label').hidden = G || !hasPerson();
+    if ($('#wbMale')) $('#wbMale').checked = W.male;
+    if ($('#wbFaceOnly')) $('#wbFaceOnly').checked = W.faceOnly;
     $$('[data-pl]').forEach(b => b.classList.toggle('on', b.dataset.pl === W.pl));
 
     const ok = configured();
@@ -784,6 +840,14 @@
     } else if (e.target.id === 'wbKeepBg') {
       W.keepBg = e.target.checked;
       SV('wbKeepBg', W.keepBg);
+      render();
+    } else if (e.target.id === 'wbMale') {
+      W.male = e.target.checked;
+      SV('wbMale', W.male);
+      render();
+    } else if (e.target.id === 'wbFaceOnly') {
+      W.faceOnly = e.target.checked;
+      SV('wbFaceOnly', W.faceOnly);
       render();
     }
   });
@@ -945,7 +1009,7 @@
       pkItems = items;
       if (type === 'depth' && A.DATA.pose) {
         const end = A.DATA.pose.length;
-        const rank = it => (A.counterpartType(it) ? (A.ITEMS['p:' + it.id]?.ord ?? end) : end);
+        const rank = it => (it.custom ? -1 : A.counterpartType(it) ? (A.ITEMS['p:' + it.id]?.ord ?? end) : end);
         pkItems = [...items].sort((a, b) => rank(a) - rank(b));
       }
       drawPkFilters();
@@ -1498,7 +1562,7 @@
           signal.addEventListener('abort', cancel, { once: true });
           let timedOut = false;
           let result;
-          const timer = setTimeout(() => { timedOut = true; request.abort(); }, window.__TMO || 180000);
+          const timer = setTimeout(() => { timedOut = true; request.abort(); }, window.__TMO || (settings.prov === 'local' ? 600000 : 180000));
           try {
             result = await generateImage({
               images: imgs,
