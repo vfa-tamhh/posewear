@@ -351,7 +351,16 @@
           <div id="wbCanvasSwitch" class="seg sm" role="group" aria-label="画板视图" hidden>
             <button type="button" data-cv="board" aria-pressed="false">参考画板</button>
             <button type="button" data-cv="result" class="on" aria-pressed="true">生成结果</button>
+            <button type="button" data-cv="model3d" id="wbTab3D" aria-pressed="false" hidden>3D 模型</button>
           </div>
+          <select id="wb3DMode" class="sm ghost" hidden aria-label="3D 上色模式" title="选择生成 3D 模型时的贴图上色方式">
+            <option value="ultratex">UltraTex 360° (推荐)</option>
+            <option value="fast">快速上色</option>
+            <option value="full360">360° AI上色</option>
+            <option value="multiview">多视角上色 (4面)</option>
+            <option value="clay">白模（无贴图）</option>
+          </select>
+          <label id="wbUp3DLbl" class="sm ghost" role="button" tabindex="0" hidden title="上传单张图片直接生成 3D 模型">上传转 3D<input type="file" id="wbUp3DFile" accept="image/*" hidden></label>
           <button id="wbExportBoard" class="sm ghost" type="button" hidden title="导出参考拼图 PNG">导出拼图</button>
           <span id="wbCanvasRatio"></span>
         </header>
@@ -374,6 +383,11 @@
             <em class="r">结果</em>
           </div>
 
+          <div class="stage-3d" id="wb3DWrap" hidden>
+            <canvas id="wb3DCanvas" aria-label="3D 模型预览"></canvas>
+            <div class="stage-3d-hint" id="wb3DInfo">拖拽旋转 360° · 滚轮缩放 · 右键平移</div>
+          </div>
+
           <div class="busy" id="wbBusy" hidden>
             <div class="skel0"></div>
             <progress id="wbProg" aria-label="生成进度"></progress>
@@ -390,12 +404,37 @@
         <div class="row out-act" id="wbOutAct" hidden>
           <button class="sm" id="wbDl">下载</button>
           <button class="sm" id="wbZip" hidden>全部打包</button>
+          <button class="sm pri" id="wbTo3D" type="button" hidden title="使用本机 Hunyuan3D v2.1 将当前结果生成 360° 3D 模型 (.glb)">转为 3D (.glb)</button>
           <button class="sm" id="wbAgain">重来</button>
           <button class="sm" id="wbUse">当原图</button>
           <button class="sm ghost" id="wbCmpT">对比</button>
           <span class="sp"></span>
           <small id="wbMeta"></small>
         </div>
+        <div class="row out-act" id="wb3DAct" hidden>
+          <button class="sm pri" id="wbDl3D" type="button">下载 .GLB</button>
+          <button class="sm ghost on" id="wbTex3D" type="button" aria-pressed="true" hidden>材质贴图</button>
+          <button class="sm ghost" id="wbUnlit3D" type="button" aria-pressed="false" hidden>无光原色</button>
+          <button class="sm ghost on" id="wbSpin3D" type="button" aria-pressed="true">自动旋转</button>
+          <button class="sm ghost" id="wbWire3D" type="button" aria-pressed="false">线框模式</button>
+          <button class="sm ghost" id="wbReset3D" type="button">重置视角</button>
+          <span class="sp"></span>
+          <small id="wb3DMeta"></small>
+        </div>
+        <details class="tune-3d" id="wb3DTune" hidden>
+          <summary>微调贴图对齐（快速重绘，无需重新建模）</summary>
+          <div class="tune-3d-grid">
+            <label><span>角度</span><input type="range" id="wb3DYaw" min="-45" max="45" step="1" value="0"><em id="wb3DYawV">0°</em></label>
+            <label><span>左右</span><input type="range" id="wb3DOx" min="-20" max="20" step="1" value="0"><em id="wb3DOxV">0%</em></label>
+            <label><span>上下</span><input type="range" id="wb3DOy" min="-20" max="20" step="1" value="0"><em id="wb3DOyV">0%</em></label>
+            <label><span>缩放</span><input type="range" id="wb3DSc" min="80" max="120" step="1" value="100"><em id="wb3DScV">100%</em></label>
+          </div>
+          <div class="row tune-3d-act">
+            <button class="sm pri" id="wbRebake3D" type="button">应用并重新上色</button>
+            <button class="sm ghost" id="wbTuneReset" type="button">恢复默认</button>
+            <label class="tune-3d-chk"><input type="checkbox" id="wb3DWarp"><span>自动贴合轮廓</span></label>
+          </div>
+        </details>
       </main>
 
       <aside class="st-r">
@@ -993,6 +1032,7 @@
   <script src="extras.js" defer></script>
   <script src="image-providers.js" defer></script>
   <script src="board-export.js" defer></script>
+  <script src="viewer3d.js" defer></script>
   <script src="studio.js" defer></script>
   <script src="history.js" defer></script>
 </body>

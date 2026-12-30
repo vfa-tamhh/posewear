@@ -63,6 +63,7 @@
     ['ecom', '电商白底', 'e-commerce product-model photo, pure white background, even lighting, full body', '电商模特图，纯白背景，均匀布光，全身构图'],
     ['film', '胶片氛围', '35mm film photograph, warm tones, subtle grain, golden hour light', '35mm 胶片摄影，暖色调，轻微颗粒，黄金时刻光线'],
     ['anime', '动漫插画', 'high-quality anime illustration, clean line art, soft cel shading', '高质量动漫插画，干净线稿，柔和赛璐璐上色'],
+    ['render3d', '3D 渲染', '3D CGI character render, Unreal Engine 5 and Blender Cycles style, smooth sculpted 3D textures, soft global illumination and studio rim lighting, stylized 3D figure look', '3D CGI 角色渲染，虚幻引擎 5 与 Blender Cycles 质感，细腻立体雕刻材质，柔和全局光照与轮廓光，精致 3D 模型观感'],
   ];
 
   const ANG_EN = {
@@ -99,6 +100,9 @@
     ri: 0,
     cmp: true,
     view: 'board',
+    glbBlob: null,
+    glbName: '',
+    glbStats: null,
   };
 
   const g0 = LS('wbSel') || {};
@@ -345,8 +349,9 @@
     }
 
     if (en) {
+      const mediumLabel = state.style === 'render3d' ? 'Full-body 3D CGI render' : 'Full-body fashion photograph';
       lines.push(
-        (primaryPoseRef && primaryPoseItem ? `Full-body fashion photograph matching the exact posture, body orientation, and camera angle of ${primaryPoseRef} (${primaryPoseItem.en}). ` : '') +
+        (primaryPoseRef && primaryPoseItem ? `${mediumLabel} matching the exact posture, body orientation, and camera angle of ${primaryPoseRef} (${primaryPoseItem.en}). ` : '') +
         (P
           ? `Fashion ${tryon ? 'virtual try-on' : 'image generation'} using reference images. ${rP} ${P > 1 ? 'show' : 'shows'} the ${isMale ? 'male subject' : 'person'} (same individual)${G ? `; ${rG} ${G > 1 ? 'show' : 'shows'} the outfit${G > 1 ? ' pieces (top and bottom)' : ''} on an invisible mannequin` : ''}.`
           : `Fashion image generation from reference images.${G ? ` ${rG} ${G > 1 ? 'show' : 'shows'} the outfit on an invisible mannequin.` : ''}`)
@@ -449,12 +454,37 @@
   }
 
   let exampleRefs = [];
+  let viewer3dInst = null;
+
+  function ensureViewer3D() {
+    if (!viewer3dInst && window.PoseWearViewer3D && $('#wb3DCanvas')) {
+      viewer3dInst = window.PoseWearViewer3D.create($('#wb3DCanvas'));
+      $('#wb3DCanvas').addEventListener('pointerdown', () => {
+        const spinBtn = $('#wbSpin3D');
+        if (spinBtn) {
+          spinBtn.classList.remove('on');
+          spinBtn.setAttribute('aria-pressed', 'false');
+        }
+      });
+    }
+    return viewer3dInst;
+  }
 
   function syncCanvasView() {
     const hasOut = W.results.length > 0;
+    const has3D = !!W.glbBlob;
+    const isComfyLocal = localEngine === 'comfyui';
+    const up3d = $('#wbUp3DLbl');
+    if (up3d) up3d.hidden = !isComfyLocal;
+    const mode3dSel = $('#wb3DMode');
+    if (mode3dSel) mode3dSel.hidden = !isComfyLocal;
     const sw = $('#wbCanvasSwitch');
     if (sw) {
-      sw.hidden = !hasOut;
+      sw.hidden = !(hasOut || has3D);
+      const resTab = sw.querySelector('[data-cv="result"]');
+      if (resTab) resTab.hidden = !hasOut;
+      const tab3d = $('#wbTab3D');
+      if (tab3d) tab3d.hidden = !has3D;
       sw.querySelectorAll('[data-cv]').forEach(b => {
         const on = b.dataset.cv === W.view;
         b.classList.toggle('on', on);
@@ -462,14 +492,27 @@
       });
     }
     const showResult = hasOut && W.view === 'result';
-    $('#wbPh0').hidden = showResult;
+    const show3D = has3D && W.view === 'model3d';
+    $('#wbPh0').hidden = showResult || show3D;
     $('#wbCmp').hidden = !showResult;
     $('#wbRes').hidden = !showResult || W.results.length < 2;
     $('#wbOutAct').hidden = !showResult;
+    const to3dBtn = $('#wbTo3D');
+    if (to3dBtn) to3dBtn.hidden = !(showResult && isComfyLocal);
+    const wrap3d = $('#wb3DWrap');
+    if (wrap3d) wrap3d.hidden = !show3D;
+    const act3d = $('#wb3DAct');
+    if (act3d) act3d.hidden = !show3D;
+    const tune3d = $('#wb3DTune');
+    if (tune3d) tune3d.hidden = !(show3D && W.glbInput && W.glbSeed != null);
+    if (viewer3dInst) {
+      if (show3D) viewer3dInst.start();
+      else viewer3dInst.stop();
+    }
     const sent = $('#wbSentD');
     if (sent) sent.hidden = !showResult || !W.results[W.ri]?.prompt;
     const exportBtn = $('#wbExportBoard');
-    if (exportBtn) exportBtn.hidden = showResult || !allSelectedCount();
+    if (exportBtn) exportBtn.hidden = showResult || show3D || !allSelectedCount();
   }
 
   function chosenBoardRefs() {
@@ -485,13 +528,14 @@
   function paintBoard() {
     const hasOut = W.results.length > 0;
     const output = hasOut && W.view === 'result';
+    const model3d = !!W.glbBlob && W.view === 'model3d';
     const chosen = chosenBoardRefs();
     const example = !chosen.length;
     syncCanvasView();
-    $('#wbCanvasTitle').textContent = output ? '生成结果' : example && exampleRefs.length ? '搭配示例' : '参考画板';
+    $('#wbCanvasTitle').textContent = model3d ? '3D 模型' : output ? '生成结果' : example && exampleRefs.length ? '搭配示例' : '参考画板';
     const ratio = $('#wbAR').value;
-    $('#wbCanvasRatio').textContent = !output && ratio !== 'auto' ? ratio : '';
-    if (output) return;
+    $('#wbCanvasRatio').textContent = !output && !model3d && ratio !== 'auto' ? ratio : '';
+    if (output || model3d) return;
 
     const refs = example ? exampleRefs.map(it => [it.type, libItem(it)]) : chosen;
     const cards = $('#wbBoardCards');
@@ -571,7 +615,7 @@
   $('#wbShuffle')?.addEventListener('click', () => loadExample(true));
   $('#wbCanvasSwitch')?.addEventListener('click', e => {
     const b = e.target.closest('[data-cv]');
-    if (!b || !W.results.length) return;
+    if (!b || !(W.results.length || W.glbBlob)) return;
     W.view = b.dataset.cv;
     paintBoard();
     if (W.view === 'board' && !allSelectedCount()) loadExample();
@@ -1834,6 +1878,228 @@
     render();
     toast('已将结果设为新的人物照片');
   };
+
+  // ---------- 3D Mesh Generation (.GLB) ----------
+  const mode3dEl = $('#wb3DMode');
+  if (mode3dEl) {
+    const saved3dMode = LS('wb3DMode');
+    if (['ultratex', 'fast', 'full360', 'multiview', 'clay'].includes(saved3dMode)) mode3dEl.value = saved3dMode;
+    mode3dEl.addEventListener('change', () => SV('wb3DMode', mode3dEl.value));
+  }
+
+  function sync3DTuneLabels() {
+    if ($('#wb3DYawV')) $('#wb3DYawV').textContent = `${$('#wb3DYaw').value}°`;
+    if ($('#wb3DOxV')) $('#wb3DOxV').textContent = `${$('#wb3DOx').value}%`;
+    if ($('#wb3DOyV')) $('#wb3DOyV').textContent = `${$('#wb3DOy').value}%`;
+    if ($('#wb3DScV')) $('#wb3DScV').textContent = `${$('#wb3DSc').value}%`;
+  }
+  ['#wb3DYaw', '#wb3DOx', '#wb3DOy', '#wb3DSc'].forEach(sel => {
+    $(sel)?.addEventListener('input', sync3DTuneLabels);
+  });
+  $('#wbTuneReset')?.addEventListener('click', () => {
+    if ($('#wb3DYaw')) $('#wb3DYaw').value = '0';
+    if ($('#wb3DOx')) $('#wb3DOx').value = '0';
+    if ($('#wb3DOy')) $('#wb3DOy').value = '0';
+    if ($('#wb3DSc')) $('#wb3DSc').value = '100';
+    sync3DTuneLabels();
+  });
+
+  async function run3D(imageBlob, baseName, rebake = false) {
+    if (W.busy) return toast('已有生成任务正在进行');
+    if (localEngine !== 'comfyui') return toast('3D 生成需要本机 ComfyUI 引擎');
+    const mode3d = mode3dEl?.value || 'fast';
+    const controller = new AbortController();
+    const signal = controller.signal;
+    W.busy = controller;
+    $('#wbErr').hidden = true;
+    $('#wbWarn').hidden = true;
+    done = 0;
+    total = 1;
+    busy(true);
+    const stageMsg = rebake
+      ? (mode3d === 'ultratex' ? '正在用 UltraTex 重新绘制 6 面法线对齐贴图…' : mode3d === 'multiview' ? '正在重新绘制 4 视角多面贴图（约 3–5 分钟）…' : mode3d === 'full360' ? '正在重新绘制 360° 贴图…' : '正在按微调参数快速重新上色（约 5 秒）…')
+      : mode3d === 'ultratex'
+        ? '正在重建 3D 并用 UltraTex 绘制 6 面精准贴图（约 5–7 分钟）…'
+        : mode3d === 'multiview'
+          ? '正在重建 3D 并用 FLUX.2 绘制 4 视角贴图（约 5–7 分钟）…'
+          : mode3d === 'full360'
+            ? '正在重建 3D 并用 FLUX.2 绘制 360° 贴图（约 3–5 分钟）…'
+            : mode3d === 'clay'
+              ? '正在重建 3D 白模网格（约 2–3 分钟）…'
+              : '正在重建 3D 网格并快速上色（约 2–3 分钟）…';
+    stage(stageMsg);
+
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 1200000);
+    try {
+      const fd = new FormData();
+      if (rebake && W.glbInput && W.glbSeed != null) {
+        fd.append('input_name', W.glbInput);
+        fd.append('seed', String(W.glbSeed));
+      } else {
+        fd.append('image', imageBlob, 'input.png');
+        if ($('#wb3DYaw')) $('#wb3DYaw').value = '0';
+        if ($('#wb3DOx')) $('#wb3DOx').value = '0';
+        if ($('#wb3DOy')) $('#wb3DOy').value = '0';
+        if ($('#wb3DSc')) $('#wb3DSc').value = '100';
+        sync3DTuneLabels();
+      }
+      fd.append('mode', mode3d);
+      fd.append('yaw', String(Number($('#wb3DYaw')?.value || 0)));
+      fd.append('offset_x', String(Number($('#wb3DOx')?.value || 0) / 100));
+      fd.append('offset_y', String(Number($('#wb3DOy')?.value || 0) / 100));
+      fd.append('scale_adjust', String(Number($('#wb3DSc')?.value || 100) / 100));
+      fd.append('contour_warp', $('#wb3DWarp')?.checked ? '1' : '0');
+      const reply = await fetch('/api/local/generate-3d', {
+        method: 'POST',
+        headers: { 'x-posewear-local': '1' },
+        body: fd,
+        signal,
+      });
+      if (!reply.ok) {
+        const errTxt = (await reply.text()).trim();
+        throw Error(errTxt || `HTTP ${reply.status}`);
+      }
+      const nextSeed = reply.headers.get('x-posewear-3d-seed');
+      const nextInput = reply.headers.get('x-posewear-3d-input');
+      const buf = await reply.arrayBuffer();
+      signal.throwIfAborted();
+      const v3d = ensureViewer3D();
+      if (!v3d) throw Error('当前浏览器不支持 WebGL2 3D 预览');
+      const stats = v3d.loadBuffer(buf);
+      W.glbBlob = new Blob([buf], { type: 'model/gltf-binary' });
+      W.glbName = baseName || W.glbName || `posewear-3d-${stamp(new Date())}`;
+      W.glbStats = stats;
+      if (nextSeed != null) W.glbSeed = Number(nextSeed);
+      if (nextInput) W.glbInput = nextInput;
+      W.view = 'model3d';
+      const texBtn = $('#wbTex3D');
+      if (texBtn) {
+        texBtn.hidden = !stats.hasTexture;
+        texBtn.classList.toggle('on', v3d.textured);
+        texBtn.setAttribute('aria-pressed', String(v3d.textured));
+      }
+      const unlitBtn = $('#wbUnlit3D');
+      if (unlitBtn) {
+        unlitBtn.hidden = !stats.hasTexture;
+        unlitBtn.classList.toggle('on', v3d.unlit);
+        unlitBtn.setAttribute('aria-pressed', String(v3d.unlit));
+      }
+      const spinBtn = $('#wbSpin3D');
+      if (spinBtn) {
+        spinBtn.classList.toggle('on', v3d.spinning);
+        spinBtn.setAttribute('aria-pressed', String(v3d.spinning));
+      }
+      const wireBtn = $('#wbWire3D');
+      if (wireBtn) {
+        wireBtn.classList.toggle('on', v3d.wired);
+        wireBtn.setAttribute('aria-pressed', String(v3d.wired));
+      }
+      const metaEl = $('#wb3DMeta');
+      if (metaEl) metaEl.textContent = `Hunyuan3D v2.1 · ${stats.vertices.toLocaleString()} 顶点 · ${stats.faces.toLocaleString()} 面`;
+      paintBoard();
+      toast(rebake ? '已重新上色完成' : '3D 模型生成完成');
+    } catch (error) {
+      if (signal.aborted && !timedOut) {
+        toast('已取消 3D 生成');
+      } else {
+        const msgText = timedOut ? '3D 生成超过 15 分钟已超时，请重试' : (error.message || '3D 生成失败');
+        const el = $('#wbErr');
+        el.hidden = false;
+        el.classList.remove('safe');
+        el.innerHTML = `<b>3D 生成失败</b><p>${esc(msgText)}</p>`;
+      }
+    } finally {
+      clearTimeout(timer);
+      W.busy = null;
+      busy(false);
+    }
+  }
+
+  $('#wbRebake3D')?.addEventListener('click', () => {
+    if (!W.glbInput || W.glbSeed == null) return;
+    run3D(null, W.glbName, true);
+  });
+
+  $('#wbTo3D')?.addEventListener('click', () => {
+    const r = W.results[W.ri];
+    if (!r?.after) return;
+    run3D(r.after, `posewear-3d-${stamp(new Date(r.t))}-${String(W.ri + 1).padStart(2, '0')}`);
+  });
+
+  $('#wbUp3DFile')?.addEventListener('change', async e => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !/^image\//.test(file.type)) return toast('请选择图片文件');
+    const u = URL.createObjectURL(file);
+    try {
+      const res = await toJpeg(u, 1536);
+      await run3D(res.blob, `posewear-3d-${stamp(new Date())}`);
+    } catch {
+      toast('无法读取这张图片');
+    } finally {
+      URL.revokeObjectURL(u);
+    }
+  });
+
+  $('#wbUp3DLbl')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      $('#wbUp3DFile')?.click();
+    }
+  });
+
+  $('#wbDl3D')?.addEventListener('click', () => {
+    if (!W.glbBlob) return;
+    const filename = `${W.glbName || `posewear-3d-${stamp(new Date())}`}.glb`;
+    if (window.X?.dl) {
+      window.X.dl(W.glbBlob, filename);
+    } else {
+      const u = URL.createObjectURL(W.glbBlob);
+      const a = document.createElement('a');
+      a.href = u;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(u), 2000);
+    }
+    toast('已下载 .GLB 模型');
+  });
+
+  $('#wbTex3D')?.addEventListener('click', () => {
+    const v3d = ensureViewer3D();
+    if (!v3d) return;
+    const on = v3d.toggleTexture();
+    $('#wbTex3D').classList.toggle('on', on);
+    $('#wbTex3D').setAttribute('aria-pressed', String(on));
+  });
+
+  $('#wbUnlit3D')?.addEventListener('click', () => {
+    const v3d = ensureViewer3D();
+    if (!v3d) return;
+    const on = v3d.toggleUnlit();
+    $('#wbUnlit3D').classList.toggle('on', on);
+    $('#wbUnlit3D').setAttribute('aria-pressed', String(on));
+  });
+
+  $('#wbSpin3D')?.addEventListener('click', () => {
+    const v3d = ensureViewer3D();
+    if (!v3d) return;
+    const on = v3d.toggleSpin();
+    $('#wbSpin3D').classList.toggle('on', on);
+    $('#wbSpin3D').setAttribute('aria-pressed', String(on));
+  });
+
+  $('#wbWire3D')?.addEventListener('click', () => {
+    const v3d = ensureViewer3D();
+    if (!v3d) return;
+    const on = v3d.toggleWire();
+    $('#wbWire3D').classList.toggle('on', on);
+    $('#wbWire3D').setAttribute('aria-pressed', String(on));
+  });
+
+  $('#wbReset3D')?.addEventListener('click', () => {
+    ensureViewer3D()?.resetCamera();
+  });
 
   // ---------- IndexedDB Local History ----------
   let dbPromise;

@@ -2,7 +2,45 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
+import vm from 'node:vm';
 import { localEngine, localRequest } from '../scripts/local-engine.mjs';
+
+function makeMinimalGLB() {
+  const pos = new Float32Array([0, 0.8, 0, -0.5, -0.5, 0.5, 0.5, -0.5, 0.5, 0, -0.5, -0.6]);
+  const idx = new Uint16Array([0, 1, 2, 0, 2, 3, 0, 3, 1, 1, 3, 2]);
+  const binRaw = Buffer.concat([Buffer.from(pos.buffer), Buffer.from(idx.buffer)]);
+  const binPad = (4 - (binRaw.length % 4)) % 4;
+  const binChunkData = Buffer.concat([binRaw, Buffer.alloc(binPad)]);
+  const jsonObj = {
+    asset: { version: '2.0' },
+    buffers: [{ byteLength: binChunkData.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: pos.byteLength },
+      { buffer: 0, byteOffset: pos.byteLength, byteLength: idx.byteLength },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 4, type: 'VEC3' },
+      { bufferView: 1, componentType: 5123, count: 12, type: 'SCALAR' },
+    ],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+  };
+  let jsonBytes = Buffer.from(JSON.stringify(jsonObj), 'utf8');
+  const jsonPad = (4 - (jsonBytes.length % 4)) % 4;
+  if (jsonPad) jsonBytes = Buffer.concat([jsonBytes, Buffer.alloc(jsonPad, 0x20)]);
+  const totalLen = 12 + 8 + jsonBytes.length + 8 + binChunkData.length;
+  const header = Buffer.alloc(12);
+  header.writeUInt32LE(0x46546c67, 0);
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(totalLen, 8);
+  const jHead = Buffer.alloc(8);
+  jHead.writeUInt32LE(jsonBytes.length, 0);
+  jHead.writeUInt32LE(0x4e4f534a, 4);
+  const bHead = Buffer.alloc(8);
+  bHead.writeUInt32LE(binChunkData.length, 0);
+  bHead.writeUInt32LE(0x004e4942, 4);
+  return Buffer.concat([header, jHead, jsonBytes, bHead, binChunkData]);
+}
+const glbBytes = makeMinimalGLB();
 
 const bytes=await readFile(new URL('./fixtures/mk1.png',import.meta.url));
 const events=[];
@@ -33,11 +71,17 @@ const server=http.createServer(async(req,res)=>{
   if(req.url==='/prompt'){
     const {prompt}=await new Response(Readable.toWeb(req)).json();
     submittedGraph = prompt;
+    if (prompt['10']?.class_type === 'SaveGLB') {
+      assert.equal(prompt['2'].inputs.image,'input-folder/loaded.jpg');
+      return json({prompt_id:'job-3d'});
+    }
     assert.equal(prompt['2'].inputs.image,'input-folder/loaded.jpg');
     assert.equal(prompt['3'].inputs.text,'reference test');
     return json({prompt_id:'job-1'});
   }
   if(req.url==='/history/job-1')return json({'job-1':{outputs:{'8':{images:[{filename:'output.png',type:'output'}]}}}});
+  if(req.url==='/history/job-3d')return json({'job-3d':{outputs:{'10':{'3d':[{filename:'posewear_3d_00001_.glb',subfolder:'3d',type:'output'}]}}}});
+  if(req.url.startsWith('/view?')&&req.url.includes('.glb'))return res.writeHead(200,{'content-type':'model/gltf-binary'}).end(glbBytes);
   if(req.url.startsWith('/view?'))return res.writeHead(200,{'content-type':'image/png'}).end(bytes);
   res.writeHead(404).end();
 });
@@ -110,6 +154,30 @@ try{
     }else assert.equal((await request(engine,'POST')).status,200);
     console.log('PASS local '+name+' connection, submission and result');
   }
+  // Test 3D image-to-GLB pipeline & viewer3d.js GLB parser
+  const engine3d = localEngine({
+    POSEWEAR_LOCAL_ENGINE: 'comfyui',
+    POSEWEAR_LOCAL_URL: origin,
+    POSEWEAR_COMFY_WORKFLOW_3D: '/Users/jimmyhuynh/Development/antigravity/ComfyUI/workflows/posewear-img2glb-hunyuan3d-v21-api.json',
+  });
+  const form3d = new FormData();
+  form3d.set('image', new Blob([bytes], { type: 'image/png' }), 'input.png');
+  const res3d = await localRequest(engine3d, new Request(preview + '/api/local/generate-3d', {
+    method: 'POST',
+    headers: { origin: preview, 'x-posewear-local': '1' },
+    body: form3d,
+  }));
+  assert.equal(res3d.status, 200);
+  assert.equal(res3d.headers.get('content-type'), 'model/gltf-binary');
+  const outGlb = await res3d.arrayBuffer();
+  assert.equal(Buffer.from(outGlb).length, glbBytes.length);
+  const viewerSrc = await readFile(new URL('../src/viewer3d.js', import.meta.url), 'utf8');
+  const ctx = { window: {}, TextDecoder, Float32Array, Uint32Array, Uint16Array, Uint8Array, Int16Array, Int8Array, DataView, Math, Error };
+  vm.runInNewContext(viewerSrc, ctx);
+  const parsedMesh = ctx.window.PoseWearViewer3D.parseGLB(outGlb);
+  assert.equal(parsedMesh.vertexCount, 4);
+  assert.equal(parsedMesh.faceCount, 4);
+  console.log('PASS local comfyui 3D generation and WebGL2 GLB parser');
   assert.equal((await request(null,'GET')).status,404);
 }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 const unavailable=await request(preset,'GET');

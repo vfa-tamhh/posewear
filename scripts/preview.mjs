@@ -17,7 +17,7 @@ const release = new URL(publishedSite).origin;
 const media = 'https://pwimg.0vo.pro';
 const port = Number(process.env.PORT || 8787);
 const mime = {'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml',
-  '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp',
+  '.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.glb':'model/gltf-binary',
   '.webmanifest':'application/manifest+json','.json':'application/json'};
 const catalogs = catalogNames;
 let snapshot;
@@ -256,5 +256,6 @@ const server = http.createServer(async (req,res) => {
     res.end('Preview unavailable: '+error.message);
   }
 });
-server.requestTimeout = 600000;
+server.requestTimeout = 1200000;
+server.headersTimeout = 1205000;
 server.listen(port,'127.0.0.1',() => console.log('PoseWear: http://127.0.0.1:'+server.address().port+'/'));

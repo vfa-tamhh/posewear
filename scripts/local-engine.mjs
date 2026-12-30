@@ -12,7 +12,14 @@ export function localEngine(env) {
       origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) throw Error('POSEWEAR_LOCAL_URL must be a loopback origin');
   const preset = name === 'comfyui' && !env.POSEWEAR_COMFY_WORKFLOW;
   const workflow = preset ? new URL('../docs/comfyui/img2img-api.json',import.meta.url) : env.POSEWEAR_COMFY_WORKFLOW;
-  return {name,origin:origin.origin,workflow,preset};
+  const workflows3d = {
+    ultratex: env.POSEWEAR_COMFY_3D_ULTRATEX_WORKFLOW || '/Users/jimmyhuynh/Development/antigravity/ComfyUI/workflows/posewear-img2glb-hunyuan3d-v21-ultratex-api.json',
+    fast: env.POSEWEAR_COMFY_3D_FAST_WORKFLOW || '/Users/jimmyhuynh/Development/antigravity/ComfyUI/workflows/posewear-img2glb-hunyuan3d-v21-fastcolor-api.json',
+    full360: env.POSEWEAR_COMFY_3D_360_WORKFLOW || '/Users/jimmyhuynh/Development/antigravity/ComfyUI/workflows/posewear-img2glb-hunyuan3d-v21-360color-api.json',
+    multiview: env.POSEWEAR_COMFY_3D_MULTIVIEW_WORKFLOW || '/Users/jimmyhuynh/Development/antigravity/ComfyUI/workflows/posewear-img2glb-hunyuan3d-v21-multiview-api.json',
+    clay: env.POSEWEAR_COMFY_3D_WORKFLOW || env.POSEWEAR_COMFY_WORKFLOW_3D || '/Users/jimmyhuynh/Development/antigravity/ComfyUI/workflows/posewear-img2glb-hunyuan3d-v21-api.json',
+  };
+  return {name,origin:origin.origin,workflow,workflow3d:workflows3d.fast,workflows3d,preset};
 }
 
 async function upstream(engine, path, signal, init = {}) {
@@ -110,12 +117,102 @@ async function comfyImage(engine, form, signal) {
       headers:{'content-type':'application/json'},body:JSON.stringify({delete:[job.prompt_id]})}).catch(()=>{});
   }
 }
+async function comfy3D(engine, form, signal) {
+  if (engine.name !== 'comfyui') throw Error('3D model generation requires local ComfyUI.');
+  const img = form.get('image');
+  const reuseInput = String(form.get('input_name') || '').trim();
+  if (!reuseInput && (!img || typeof img === 'string')) throw Error('An input image is required for 3D generation.');
+  const mode = String(form.get('mode') || 'fast');
+  const wfPath = engine.workflows3d?.[mode] || engine.workflow3d;
+  const graph = JSON.parse(await readFile(wfPath, 'utf8'));
+  const nodes = Object.entries(graph);
+  const loadNode = nodes.find(([, n]) => n._meta?.title === 'PoseWear Image 1')?.[1];
+  const outEntry = nodes.find(([, n]) => n._meta?.title === 'PoseWear 3D Output');
+  if (!loadNode || !outEntry) throw Error('3D workflow needs PoseWear Image 1 and PoseWear 3D Output nodes.');
+
+  const rawSeed = form.get('seed');
+  const parsedSeed = rawSeed !== null && String(rawSeed).trim() !== '' ? Number(rawSeed) : NaN;
+  const meshSeed = Number.isInteger(parsedSeed) && parsedSeed >= 0 ? parsedSeed : randomInt(0, 2 ** 32);
+  const clampNum = (v, lo, hi, def) => {
+    if (v === null || v === undefined || String(v).trim() === '') return def;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def;
+  };
+  const offsetX = clampNum(form.get('offset_x'), -0.5, 0.5, 0.0);
+  const offsetY = clampNum(form.get('offset_y'), -0.5, 0.5, 0.0);
+  const scaleAdj = clampNum(form.get('scale_adjust'), 0.5, 1.5, 1.0);
+  const yawDeg = clampNum(form.get('yaw'), -90, 90, 0.0);
+
+  for (const [, n] of nodes) {
+    if (n._meta?.title === 'PoseWear Seed') {
+      n.inputs['noise_seed' in (n.inputs || {}) ? 'noise_seed' : 'seed'] = meshSeed;
+    } else if (n._meta?.title === 'PoseWear Back Seed') {
+      n.inputs['noise_seed' in (n.inputs || {}) ? 'noise_seed' : 'seed'] = randomInt(0, 2 ** 32);
+    } else if (n._meta?.title === 'PoseWear Align') {
+      n.inputs.offset_x = offsetX;
+      n.inputs.offset_y = offsetY;
+      n.inputs.scale_adjust = scaleAdj;
+      n.inputs.contour_warp = form.get('contour_warp') === '1';
+    } else if (n._meta?.title === 'PoseWear Front Cam') {
+      n.inputs['mode.yaw'] = yawDeg;
+    } else if (n._meta?.title === 'PoseWear Back Cam') {
+      n.inputs['mode.yaw'] = ((yawDeg + 180) % 360);
+    }
+  }
+
+  const id = randomUUID();
+  let inputName = reuseInput;
+  if (!inputName) {
+    const upload = new FormData();
+    upload.set('image', img, `posewear-3d-${id}.png`);
+    const saved = await (await upstream(engine, '/upload/image', signal, { method: 'POST', body: upload })).json();
+    if (!saved.name) throw Error('ComfyUI did not return an input filename.');
+    inputName = [saved.subfolder, saved.name].filter(Boolean).join('/');
+  }
+  loadNode.inputs.image = inputName;
+  const job = await (await upstream(engine, '/prompt', signal, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt: graph, client_id: id }),
+  })).json();
+  if (!job.prompt_id) throw Error('ComfyUI did not accept the 3D workflow.');
+  const histPath = '/history/' + encodeURIComponent(job.prompt_id);
+  try {
+    for (;;) {
+      const record = (await (await upstream(engine, histPath, signal)).json())[job.prompt_id];
+      if (record) {
+        if (record.status?.status_str === 'error') {
+          const detail = record.status.messages?.find(([kind]) => kind === 'execution_error')?.[1]?.exception_message || '';
+          throw Error('ComfyUI 3D workflow failed. ' + detail);
+        }
+        const outObj = record.outputs?.[outEntry[0]] || {};
+        const list = outObj['3d'] || outObj.result || Object.values(outObj).find(v => Array.isArray(v) && v[0]?.filename);
+        if (!list?.length) throw Error('PoseWear 3D Output did not return a .glb file.');
+        const { filename, subfolder = '', type = 'output' } = list[0];
+        const glb = await upstream(engine, '/view?' + new URLSearchParams({ filename, subfolder, type }), signal);
+        return { glb, seed: meshSeed, inputName };
+      }
+      await delay(750, undefined, { signal });
+    }
+  } finally {
+    if (signal.aborted) {
+      await Promise.all([
+        upstream(engine, '/queue', AbortSignal.timeout(1500), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ delete: [job.prompt_id] }),
+        }).catch(() => {}),
+        upstream(engine, '/interrupt', AbortSignal.timeout(1500), { method: 'POST' }).catch(() => {}),
+      ]);
+    }
+  }
+}
 export async function localRequest(engine,request) {
   if (!engine) return new Response(null,{status:404});
   const url=new URL(request.url);
   if (request.headers.get('x-posewear-local')!=='1' || (request.method==='POST' && request.headers.get('origin')!==url.origin))
     return new Response(null,{status:403});
-  const signal=AbortSignal.any([request.signal,AbortSignal.timeout(600000)]);
+  const signal=AbortSignal.any([request.signal,AbortSignal.timeout(1200000)]);
   try {
     if(url.pathname==='/api/local/status' && request.method==='GET') {
       const path=engine.name==='comfyui'?'/system_stats':'/v1/models';
@@ -130,6 +227,23 @@ export async function localRequest(engine,request) {
         result.checkpoints = checkpoints;
       }
       return Response.json(result,{headers:{'cache-control':'no-store'}});
+    }
+    if (url.pathname === '/api/local/generate-3d' && request.method === 'POST') {
+      const form3d = await request.formData();
+      const hasImage = form3d.get('image') && typeof form3d.get('image') !== 'string';
+      const hasReuse = typeof form3d.get('input_name') === 'string' && form3d.get('input_name').trim().length > 0;
+      if (!hasImage && !hasReuse) {
+        return new Response('Invalid 3D image request', { status: 400 });
+      }
+      const { glb, seed, inputName } = await comfy3D(engine, form3d, signal);
+      return new Response(glb.body, {
+        headers: {
+          'content-type': 'model/gltf-binary',
+          'cache-control': 'no-store',
+          'x-posewear-3d-seed': String(seed),
+          'x-posewear-3d-input': inputName,
+        },
+      });
     }
     if (url.pathname!=='/api/local/generate' || request.method!=='POST') return new Response(null,{status:404});
     const form=await request.formData();

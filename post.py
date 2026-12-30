@@ -24,6 +24,7 @@ CLIENT_FILES = [
     'extras.js',
     'image-providers.js',
     'board-export.js',
+    'viewer3d.js',
     'studio.js',
     'history.js',
 ]
