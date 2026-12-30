@@ -22,11 +22,15 @@
 | `src/palette.js` | 灯箱主色调提取与色卡渲染（`window.PoseWearPalette`） |
 | `src/sketch.js` | 全屏速写定时练习工作室（`window.PoseWearSketch`） |
 | `src/command-palette.js` | 全局 `⌘K` 命令面板（`window.PoseWearCommandPalette`） |
-| `src/board-export.js` | 参考画板高分 PNG 拼贴导出（`window.PoseWearBoardExport`） |
+| `src/compare.js` | 2–4 图同屏参考对比工作室（`window.PoseWearCompare`，含同步镜像/参考线/三阶明度/剪影/线稿深度切换） |
+| `src/board-export.js` | 参考画板高分 PNG 拼贴导出与剪贴板直拷（`window.PoseWearBoardExport`） |
+| `src/recipes.js` | 工作台造型方案与角色档案管理（`window.PoseWearRecipes`，`localStorage['wbRecipes']`、保留姿势换角与 JSON 导入导出） |
+| `src/canvas.js` | 工作台无限空间画布引擎（`window.PoseWearCanvas`，平移缩放、自由拖拽/缩放参考卡、可注入提示词的导演便签、语义连线、输出节点与专注画布） |
 | `src/references.js` | 浏览器与 MCP 共用选定视角、公开图片地址与复制文本的格式 |
 | `src/i18n.js` | 中英日越土界面词条与语言切换，`pwUiLocale` 独立于提示词设置 |
-| `src/studio.js` | 工作台选材、提示词、生成与结果；对外接口是 `window.WB` |
-| `src/image-providers.js` | 悬浮及完整工作台共用的生图服务商协议、连接测试和错误解析 |
+| `src/studio.js` | 工作台选材（含人物/服装/姿势/发型/场景本地上传）、FIFO 后台生图队列、提示词与结果；对外接口是 `window.WB` |
+| `src/studio-styles.webp` | 工作台右侧 12 款画面风格高清缩略图 4×3 雪碧图（由 `post.py` 指纹化并写入 `sw.js` 预缓存） |
+| `src/image-providers.js` | 悬浮及完整工作台共用的同源 Web Worker 生图服务商协议、自定义中转适配、连接测试与错误解析。[中转说明](docs/image-relays.md) |
 | `src/theme.js` | 首屏外观、系统主题与用户选择的同步 |
 | `src/history.js` | 生成记录页（数据在浏览器 IndexedDB `lk-studio` 的 `h` 表，上限 200 条） |
 | `src/extras.js` | `window.X` 工具（下载、ZIP 等）；`src/zip.js` 打包 |
@@ -113,12 +117,12 @@ U=http://127.0.0.1:8902 npm test
 
 ## 关键机制速记
 
-- **悬浮生图工作台**（app.js 托盘 + studio.js）：点击 `#trayFab` 展开工作台，浏览、切换素材库时面板保持打开。收起后，创作条保留已选素材缩略图。面板内「添加素材」经 `WB.openPicker(type, sink)` 复用 studio 的选择器往组合里加；仅在转入完整工作台时由 `WB.setSel` 同步槽位（服装/动画/历代→服装≤2，姿势/深度→姿势≤6，人像→人物≤1。表情≤1，发型、场景、光影、道具和家具归入「其他素材」，均以参考图随生成请求发送）；生成走 `WB.quick(opts)` = studio `run()` 的 quick 模式（跳过试穿台 UI、结果回托盘并存入生成记录）。试穿台本体是「完整工作台」，两者共用一套生成核心，不要另起炉灶。
+- **悬浮生图工作台**（app.js 托盘 + studio.js）：点击 `#trayFab` 展开工作台，浏览、切换素材库时面板保持打开。收起后，创作条保留已选素材缩略图。面板内「添加素材」经 `WB.openPicker(type, sink)` 复用 studio 的选择器往组合里加；仅在转入完整工作台时由 `WB.setSel` 同步槽位（服装/动画/历代→服装≤2，姿势/深度→姿势≤6，人像→人物≤1；完整工作台另设独立「发型≤2」「场景≤2」选材与上传区，表情≤1，光影、道具和家具归入「其他素材」，均以参考图随生成请求发送）；生成走 `WB.quick(opts)` = studio `run()` 的 quick 模式（跳过试穿台 UI、结果回托盘并存入生成记录）。试穿台本体是「完整工作台」，两者共用一套生成核心，不要另起炉灶。
 - 代理对自定义中转开放（2026-11-24 维护者定版，勿改回登记制）：带 `x-proxy-custom: 1` 的请求可转发到任意公网 http/https 地址与端口，仅禁内网地址与非图片接口路径。服务商配置存 localStorage `wbCfg`；配置只持久化在浏览器。直连时密钥与图片发往所选服务，启用代理时本站 Function 经手并转发请求，不保存请求内容。
 - 图片缓存策略：图库图片路径（/p/ /c/ /a/ /r/ /e/ /y/ /s/ /l/ /t/ /f/ /o/）与 R2 对象一律 `max-age=31536000, immutable`（图片按 ID 寻址、内容不变）；只有 HTML 与 sw.js 走 revalidate/no-cache。勿把图片改回 must-revalidate。
 - 公告、应用更新和最近操作由 `#noticeMenu` 集中展示。素材来源与许可位于页脚 `#credits`。
 - `copyRefs` 默认开启。卡片、灯箱、悬浮及完整工作台复用同一参考图格式。保留选定的 `angles` 视角和原站热链，本地上传图在复制文本中提示用户另附。
-- localStorage 键：`wbCfg`、`wbSel`（试穿台选材）、`sel`（组合）、`fav`、`theme`、`lang` 等，改名即丢用户数据，慎改。
+- localStorage 键：`wbCfg`、`wbSel`（试穿台选材）、`wbRecipes`（工作台造型方案）、`wbShot`、`sel`（组合）、`fav`、`theme`、`lang` 等，改名即丢用户数据，慎改。
 
 ## 约定
 

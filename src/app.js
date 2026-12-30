@@ -55,13 +55,14 @@
   const ok = it => it && (st.adult || !it.a);
 
   function load(type, force) {
-    if (force) {
+    const reload = force === true;
+    if (reload) {
       delete LOAD[type];
       const prefix = PFX[type];
       for (const k of Object.keys(ITEMS)) if (k.startsWith(prefix)) delete ITEMS[k];
     }
     if (LOAD[type]) return LOAD[type];
-    LOAD[type] = fetch(CATALOG_FILES[type], force ? { cache: 'no-store' } : undefined)
+    LOAD[type] = fetch(CATALOG_FILES[type], reload ? { cache: 'no-store' } : undefined)
       .then(res => {
         if (!res.ok) throw Error(res.status);
         return res.json();
@@ -811,6 +812,7 @@
     if (!trayOpen) return;
 
     $('#tgEmpty').hidden = n > 0;
+    if ($('#trayCmp')) $('#trayCmp').hidden = n < 2;
     $('#trayClear').hidden = !n;
     $('#trayComboBox').hidden = !n;
     $('#trayN').textContent = n ? String(n) : '';
@@ -897,6 +899,7 @@
       },
     });
   };
+  if ($('#trayCmp')) $('#trayCmp').onclick = () => window.PoseWearCompare?.open(visibleSelection());
   $('#trayClear').onclick = () => {
     const prev = st.sel;
     st.sel = [];
@@ -909,9 +912,9 @@
 
   // Floating dock quick generation
   const trayDraft = LS('trayDraft');
-  let tgAutoPrompt = '';
+  let tgAutoPrompt = trayDraft?.autoPrompt || '';
   let tgEdited = trayDraft?.prompt != null;
-  let tgBusy = false;
+  const trayJobs = new Set();
   let tgRecs = [];
   let tgUrls = [];
   let tgCur = 0;
@@ -923,7 +926,12 @@
   }
 
   function saveTrayDraft() {
-    SV('trayDraft', { prompt: tgEdited ? $('#tgPrompt').value : null, count: $('#tgN').value, ratio: $('#tgAR').value });
+    SV('trayDraft', {
+      prompt: tgEdited ? $('#tgPrompt').value : null,
+      autoPrompt: tgEdited ? tgAutoPrompt : null,
+      count: $('#tgN').value,
+      ratio: $('#tgAR').value,
+    });
   }
 
   function groupSelection(items) {
@@ -938,16 +946,20 @@
     const reset = $('#tgResetPrompt');
     $('#tgProv').textContent = window.WB && WB.configured() ? WB.provLabel() : '未配置 API';
     $('#tgCfg .dot').classList.toggle('on', !!window.WB?.configured());
-    if (!visibleSelection().length) {
-      tgAutoPrompt = '';
-      if (!tgEdited) editor.value = '';
-      if (reset) reset.hidden = true;
-      return;
-    }
     if (!window.WB) return;
-    tgAutoPrompt = WB.selectionPrompt(traySelection(), st.tl);
+    const preview = WB.selectionPreview(traySelection(), st.tl);
+    syncTrayWarning(preview.warning);
+    const previous = tgAutoPrompt;
+    tgAutoPrompt = preview.prompt;
     if (!tgEdited) editor.value = tgAutoPrompt;
-    if (reset) reset.hidden = !tgEdited;
+    else if (previous !== tgAutoPrompt) {
+      // Older drafts and standalone text have no generated baseline to replace.
+      if (previous) editor.value = WB.mergeEditedPrompt(editor.value, previous, tgAutoPrompt);
+      tgEdited = editor.value !== tgAutoPrompt;
+      saveTrayDraft();
+    }
+    if (reset) reset.hidden = !tgEdited || !preview.inputs.length;
+    return preview;
   }
 
   $('#tgResetPrompt').onclick = () => {
@@ -958,10 +970,8 @@
     toast('已按当前选择重新生成提示词');
   };
   $('#tgCopyDraft').onclick = () => {
-    const g = traySelection();
-    const inputs = [...g.portrait.slice(0, 1), ...g.garment.slice(0, 2), ...g.pose.slice(0, 6), ...g.expr.slice(0, 1)];
-    const other = visibleSelection().filter(it => !inputs.includes(it));
-    copyBrief($('#tgPrompt').value, [...inputs, ...other], st.tl, '提示词');
+    const { inputs } = tgSync();
+    copyBrief($('#tgPrompt').value, inputs, st.tl, '提示词');
   };
   $('#tgPrompt').oninput = e => {
     tgEdited = e.target.value !== tgAutoPrompt;
@@ -969,6 +979,14 @@
     saveTrayDraft();
   };
   $('#tgN').onchange = $('#tgAR').onchange = saveTrayDraft;
+
+  function syncTrayWarning(warning) {
+    const el = $('#tgWarn');
+    el.hidden = !warning;
+    el.textContent = warning;
+    $('#tgGo').disabled = !!warning;
+    $('#tgGo').title = warning;
+  }
 
   function tgStat(text) {
     const el = $('#tgStat');
@@ -1018,28 +1036,29 @@
   }
 
   $('#tgStudio').onclick = async () => {
+    tgSync();
     const items = visibleSelection();
     const promptVal = $('#tgPrompt').value.trim();
     const draft = items.length || promptVal
-      ? { prompt: tgEdited ? promptVal : '', lang: st.tl, count: $('#tgN').value, ratio: $('#tgAR').value }
+      ? { prompt: tgEdited ? promptVal : '', autoPrompt: tgAutoPrompt, lang: st.tl, count: $('#tgN').value, ratio: $('#tgAR').value }
       : null;
     if (await sendToStudio(items, false, draft)) {
       closeTray(false);
       $('#stT').focus({ preventScroll: true });
     }
   };
-  $('#tgStop').onclick = () => window.WB?.stop();
+  $('#tgStop').onclick = () => {
+    for (const job of trayJobs) job.cancel();
+  };
   $('#tgGo').onclick = async () => {
-    if (tgBusy || !window.WB) return;
+    if (!window.WB) return;
     if (!WB.configured()) return WB.cfgOpen();
     if (!visibleSelection().length && !$('#tgPrompt').value.trim()) return $('#tgPrompt').focus();
     tgSync();
-    tgBusy = true;
     const go = $('#tgGo');
-    go.disabled = true;
-    go.textContent = '生成中…';
+    if (go.disabled) return;
+    go.textContent = '加入队列';
     $('#tgStop').hidden = false;
-    tgStat('正在准备素材…');
     const pv = $('#tgPrompt').value.trim();
     const opts = {
       selection: traySelection(),
@@ -1049,8 +1068,13 @@
       onTick: (d, t) => tgStat(`生成中… 已完成 ${d} / ${t}`),
     };
     if (pv) opts.prompt = pv;
+    let job;
     try {
-      const r = await WB.quick(opts);
+      job = WB.submit(opts);
+      trayJobs.add(job);
+      $('#tgStop').textContent = trayJobs.size > 1 ? '全部取消' : '停止';
+      tgStat(job.state === 'queued' ? window.PWLocale.t('排队中') + ' · #' + job.id : '正在准备素材…');
+      const r = await job.result;
       if (r.got.length) {
         tgRecs = r.got;
         tgRender();
@@ -1075,10 +1099,11 @@
     } catch (err) {
       tgStat('生成失败：' + (err.message || err));
     } finally {
-      tgBusy = false;
-      go.disabled = false;
-      go.textContent = '生成图片';
-      $('#tgStop').hidden = true;
+      trayJobs.delete(job);
+      $('#tgStop').hidden = !trayJobs.size;
+      $('#tgStop').textContent = trayJobs.size > 1 ? '全部取消' : '停止';
+      if (!trayJobs.size) go.textContent = '生成图片';
+      else tgStat(window.PWLocale.t('生成中…') + ' · ' + trayJobs.size);
     }
   };
 
@@ -1378,7 +1403,7 @@
     $('#favTools').hidden = t !== 'fav';
     $('#clrRec').hidden = t !== 'recent';
     $('#sort').hidden = t === 'recent';
-    $('#q').placeholder = t === 'depth' ? '搜姿势名、系列、分类' : (innerWidth <= 760 ? '搜索' : '搜姿势、颜色、单品');
+    updateSearchHint();
     $('#sort option[value=rank]').hidden = t !== 'portrait';
     if (t !== 'portrait' && st.sort === 'rank') {
       st.sort = 'def';
@@ -1676,7 +1701,7 @@
   let lbVariant = null;
   let lbVisitedPair = false;
   const previewItem = () => lbVariant || st.list[li];
-  const lbV = { zoom: 1, x: 0, y: 0, flip: false, grid: 0, gray: false, cmp: false };
+  const lbV = { zoom: 1, x: 0, y: 0, flip: false, grid: 0, gray: 0, sil: false, cmp: false };
 
   function lbApplyView() {
     const stage = $('#lbStage');
@@ -1688,7 +1713,9 @@
     const zoomed = lbV.zoom > 1;
     stage.classList.toggle('zoomed', zoomed);
     stage.classList.toggle('flipped', lbV.flip);
-    stage.classList.toggle('gray', lbV.gray);
+    stage.classList.toggle('gray', lbV.gray > 0);
+    stage.classList.toggle('notan', lbV.gray === 2);
+    stage.classList.toggle('sil', lbV.sil);
     stage.classList.toggle('comparing', lbV.cmp);
     stage.style.setProperty('--lb-tx', zoomed ? lbV.x + 'px' : '0px');
     stage.style.setProperty('--lb-ty', zoomed ? lbV.y + 'px' : '0px');
@@ -1713,8 +1740,11 @@
       setBtn('zoom', zoomed);
       setBtn('flip', lbV.flip);
       setBtn('grid', lbV.grid > 0);
-      setBtn('gray', lbV.gray);
+      setBtn('gray', lbV.gray > 0);
+      setBtn('sil', lbV.sil);
       setBtn('cmp', lbV.cmp);
+      const grayLabel = tools.querySelector('[data-lt="gray"] span');
+      if (grayLabel) grayLabel.textContent = lbV.gray === 2 ? '明度块面' : '灰度';
     }
   }
 
@@ -1724,7 +1754,8 @@
     lbV.y = 0;
     lbV.flip = false;
     lbV.grid = 0;
-    lbV.gray = false;
+    lbV.gray = 0;
+    lbV.sil = false;
     lbV.cmp = false;
     const stage = $('#lbStage');
     const rng = $('#lbPairRange');
@@ -1748,7 +1779,7 @@
     const mono = it && (it.type === 'pose' || it.type === 'depth');
     if (grayBtn) grayBtn.hidden = !!mono;
     if (mono && lbV.gray) {
-      lbV.gray = false;
+      lbV.gray = 0;
       lbApplyView();
     }
     if (cmpBtn) cmpBtn.hidden = !mate;
@@ -1783,7 +1814,11 @@
       lbV.grid = (lbV.grid + 1) % 3;
     } else if (action === 'gray') {
       if (it.type === 'pose' || it.type === 'depth') return;
-      lbV.gray = !lbV.gray;
+      lbV.sil = false;
+      lbV.gray = (lbV.gray + 1) % 3;
+    } else if (action === 'sil') {
+      lbV.sil = !lbV.sil;
+      if (lbV.sil) lbV.gray = 0;
     } else if (action === 'cmp') {
       const mate = poseCounterpart(it);
       if (!mate) return;
@@ -2042,7 +2077,7 @@
       `<div class="mact"><button data-x="fav" class="${isFav ? 'on' : ''}" aria-label="${isFav ? '取消收藏' : '收藏'}">${isFav ? '♥' : '♡'}</button><button data-x="share">分享</button>${isDepth ? '' : `<button data-x="try" class="pri">${tryLabel(it)}</button>`}</div>` +
       `<div class="acts"><button data-x="fav">${isFav ? '♥ 已收藏' : '♡ 收藏'}</button><button data-x="sel" class="${isSel ? '' : 'pri'}">${isSel ? '✓ 已在组合中' : '＋ 加入组合'}</button>${isDepth ? '' : `<button data-x="try">${tryLabel(it)}</button>`}<button data-x="share">分享链接</button>${downloadActs}${document.documentElement.dataset.localEngine && ['costume', 'anime', 'dynasty'].includes(it.type) && !it.cleansed ? '<button data-x="cleansecos">AI 去手脚标准化</button>' : ''}${it.custom && document.documentElement.dataset.localEngine ? '<button data-x="delres" class="ghost">删除此资源</button>' : ''}</div>` +
       `<div id="lbSim"></div>` +
-      `<p class="mu lb-keys"><kbd>←</kbd><kbd>→</kbd>切换　${hasAng ? '<kbd>↑</kbd><kbd>↓</kbd>角度　' : ''}<kbd>Z</kbd>缩放　<kbd>H</kbd>镜像　<kbd>G</kbd>参考线　${isPose || isDepth ? '<kbd>V</kbd>对比　' : '<kbd>B</kbd>灰度　'}<kbd>F</kbd>收藏　<kbd>A</kbd>组合　<kbd>C</kbd>复制　<kbd>S</kbd>分享</p>` +
+      `<p class="mu lb-keys"><kbd>←</kbd><kbd>→</kbd>切换　${hasAng ? '<kbd>↑</kbd><kbd>↓</kbd>角度　' : ''}<kbd>Z</kbd>缩放　<kbd>H</kbd>镜像　<kbd>G</kbd>参考线　${isPose || isDepth ? '<kbd>V</kbd>对比　' : '<kbd>B</kbd>明度　'}<kbd>U</kbd>剪影　<kbd>F</kbd>收藏　<kbd>A</kbd>组合　<kbd>C</kbd>复制　<kbd>S</kbd>分享</p>` +
       sourceCredit;
 
     if (isPose || isDepth) drawPosePair(it, $('#lbPair'));
@@ -2182,11 +2217,12 @@
     }
     if (window.PoseWearCommandPalette?.handleKey(e)) return;
     if (window.PoseWearSketch?.handleKey(e)) return;
+    if (window.PoseWearCompare?.handleKey(e)) return;
 
     if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('.shell-menu[open]')) return;
     const ae = document.activeElement;
     const inInput = ae && /^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName);
-    if (!$('#cfg').hidden || !$('#pk').hidden) return;
+    if (!$('#cfg').hidden || !$('#pk').hidden || !$('#recipeBox')?.hidden) return;
 
     const modal = $('#ageBox:not([hidden]),#privBox:not([hidden]),#helpBox:not([hidden]),#tgView:not([hidden])');
     if (modal) {
@@ -2243,6 +2279,7 @@
     else if (k === 'h') lbToggleTool('flip');
     else if (k === 'g') lbToggleTool('grid');
     else if (k === 'b') lbToggleTool('gray');
+    else if (k === 'u') lbToggleTool('sil');
     else if (k === 'v') lbToggleTool('cmp');
     else if (k === 't') window.PoseWearTheme.toggle();
     else if (k === 'f') toggleFav(it.k);
@@ -2382,7 +2419,11 @@
   });
 
   // ---------- Bootstrap & Public API ----------
-  if (innerWidth <= 760) $('#q').placeholder = '搜索';
+  function updateSearchHint() {
+    $('#q').placeholder = innerWidth <= 760 ? '搜索' : st.tab === 'depth' ? '搜姿势名、系列、分类' : '搜姿势、颜色、单品';
+  }
+  matchMedia('(max-width: 760px)').addEventListener('change', updateSearchHint);
+  updateSearchHint();
   setLang(st.lang, true);
   ageSet(st.adult);
   hdr();
@@ -2529,6 +2570,8 @@
     sketchClose: () => window.PoseWearSketch?.close(),
     cmdOpen: () => window.PoseWearCommandPalette?.open(),
     cmdClose: () => window.PoseWearCommandPalette?.close(),
+    compareOpen: items => window.PoseWearCompare?.open(items),
+    compareClose: () => window.PoseWearCompare?.close(),
     openItem: (type, id) => setTab(type, id),
     applySearch,
     isTrayOpen: () => trayOpen,

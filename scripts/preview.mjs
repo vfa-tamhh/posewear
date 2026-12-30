@@ -31,7 +31,7 @@ function rewriteExternalUrls(text) {
   return text.replace(/https:\/\/([a-z0-9.-]+)\//gi, '/_ext/$1/');
 }
 async function mergeCustomCatalog(name, rawText, rewriteExt) {
-  const custom = await readCustomItemsByCatalog(offlineDir, name);
+  const custom = offlineDir ? await readCustomItemsByCatalog(offlineDir, name) : [];
   const baseText = rewriteExt ? rewriteExternalUrls(rawText) : rawText;
   if (!custom.length) {
     const parsed = JSON.parse(baseText);

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import vm from 'node:vm';
 import { localEngine, localRequest } from '../scripts/local-engine.mjs';
@@ -71,16 +73,29 @@ const server=http.createServer(async(req,res)=>{
   if(req.url==='/prompt'){
     const {prompt}=await new Response(Readable.toWeb(req)).json();
     submittedGraph = prompt;
-    if (prompt['10']?.class_type === 'SaveGLB') {
-      assert.equal(prompt['2'].inputs.image,'input-folder/loaded.jpg');
-      return json({prompt_id:'job-3d'});
+    const out3dId = Object.entries(prompt).find(([,n]) => n._meta?.title === 'PoseWear 3D Output')?.[0];
+    if (out3dId || prompt['10']?.class_type === 'SaveGLB') {
+      const imgNode = Object.values(prompt).find(n => n._meta?.title === 'PoseWear Image 1') || prompt['2'];
+      assert.equal(imgNode.inputs.image, 'input-folder/loaded.jpg');
+      return json({prompt_id:'job-3d-' + (out3dId || '10')});
     }
-    assert.equal(prompt['2'].inputs.image,'input-folder/loaded.jpg');
-    assert.equal(prompt['3'].inputs.text,'reference test');
-    return json({prompt_id:'job-1'});
+    const outputId = Object.entries(prompt).find(([,n]) => n._meta?.title === 'PoseWear Output')?.[0] || '8';
+    const promptNode = Object.values(prompt).find(n => n._meta?.title === 'PoseWear Prompt');
+    assert.equal(promptNode.inputs.text ?? promptNode.inputs.prompt, 'reference test');
+    const imageNodes = Object.values(prompt).filter(n => /^PoseWear Image \d+$/.test(n._meta?.title));
+    assert.ok(imageNodes.every(n => n.inputs.image === 'input-folder/loaded.jpg'));
+    return json({prompt_id:'job-'+outputId});
   }
-  if(req.url==='/history/job-1')return json({'job-1':{outputs:{'8':{images:[{filename:'output.png',type:'output'}]}}}});
-  if(req.url==='/history/job-3d')return json({'job-3d':{outputs:{'10':{'3d':[{filename:'posewear_3d_00001_.glb',subfolder:'3d',type:'output'}]}}}});
+  if(req.url.startsWith('/history/job-3d-')){
+    const id = req.url.slice('/history/'.length);
+    const outNode = id.slice('job-3d-'.length);
+    return json({[id]:{outputs:{[outNode]:{'3d':[{filename:'posewear_3d_00001_.glb',subfolder:'3d',type:'output'}]}}}});
+  }
+  if(req.url.startsWith('/history/job-')){
+    const id = req.url.slice('/history/'.length);
+    const outNode = id.slice('job-'.length);
+    return json({[id]:{outputs:{[outNode]:{images:[{filename:'output.png',type:'output'}]}}}});
+  }
   if(req.url.startsWith('/view?')&&req.url.includes('.glb'))return res.writeHead(200,{'content-type':'model/gltf-binary'}).end(glbBytes);
   if(req.url.startsWith('/view?'))return res.writeHead(200,{'content-type':'image/png'}).end(bytes);
   res.writeHead(404).end();
@@ -154,30 +169,58 @@ try{
     }else assert.equal((await request(engine,'POST')).status,200);
     console.log('PASS local '+name+' connection, submission and result');
   }
-  // Test 3D image-to-GLB pipeline & viewer3d.js GLB parser
-  const engine3d = localEngine({
-    POSEWEAR_LOCAL_ENGINE: 'comfyui',
-    POSEWEAR_LOCAL_URL: origin,
-    POSEWEAR_COMFY_WORKFLOW_3D: '/Users/jimmyhuynh/Development/antigravity/ComfyUI/workflows/posewear-img2glb-hunyuan3d-v21-api.json',
-  });
-  const form3d = new FormData();
-  form3d.set('image', new Blob([bytes], { type: 'image/png' }), 'input.png');
-  const res3d = await localRequest(engine3d, new Request(preview + '/api/local/generate-3d', {
-    method: 'POST',
-    headers: { origin: preview, 'x-posewear-local': '1' },
-    body: form3d,
-  }));
-  assert.equal(res3d.status, 200);
-  assert.equal(res3d.headers.get('content-type'), 'model/gltf-binary');
-  const outGlb = await res3d.arrayBuffer();
-  assert.equal(Buffer.from(outGlb).length, glbBytes.length);
-  const viewerSrc = await readFile(new URL('../src/viewer3d.js', import.meta.url), 'utf8');
-  const ctx = { window: {}, TextDecoder, Float32Array, Uint32Array, Uint16Array, Uint8Array, Int16Array, Int8Array, DataView, Math, Error };
-  vm.runInNewContext(viewerSrc, ctx);
-  const parsedMesh = ctx.window.PoseWearViewer3D.parseGLB(outGlb);
-  assert.equal(parsedMesh.vertexCount, 4);
-  assert.equal(parsedMesh.faceCount, 4);
-  console.log('PASS local comfyui 3D generation and WebGL2 GLB parser');
+  const depthEngine=localEngine({POSEWEAR_LOCAL_ENGINE:'comfyui',POSEWEAR_LOCAL_URL:origin,
+    POSEWEAR_COMFY_WORKFLOW:new URL('../docs/comfyui/depth-controlnet-api.json',import.meta.url)});
+  const depthImg=await request(depthEngine,'POST',1,undefined,'576x1024');
+  assert.equal(depthImg.status,200);
+  assert.equal(submittedGraph['4'].inputs.text,'reference test');
+  assert.equal(submittedGraph['7'].inputs.width,576);
+  assert.equal(submittedGraph['7'].inputs.height,1024);
+
+  const qwenEngine=localEngine({POSEWEAR_LOCAL_ENGINE:'comfyui',POSEWEAR_LOCAL_URL:origin,
+    POSEWEAR_COMFY_WORKFLOW:new URL('../docs/comfyui/multi-ref-qwen-edit-api.json',import.meta.url)});
+  assert.equal((await request(qwenEngine,'POST',2)).status,502,'3-ref workflow should reject 2 references');
+  const qwenImg=await request(qwenEngine,'POST',3,undefined,'1024x1536');
+  assert.equal(qwenImg.status,200);
+  assert.equal(submittedGraph['8'].inputs.prompt,'reference test');
+  assert.equal(submittedGraph['10'].inputs.width,1024);
+  assert.equal(submittedGraph['10'].inputs.height,1536);
+  console.log('PASS bundled ComfyUI depth ControlNet and 3-ref Qwen-Image-Edit templates');
+
+  // Test 3D image-to-GLB pipeline & viewer3d.js GLB parser with a self-contained workflow fixture
+  const wf3dPath = path.join(os.tmpdir(), `posewear-3d-test-${process.pid}.json`);
+  await writeFile(wf3dPath, JSON.stringify({
+    '2': { class_type: 'LoadImage', _meta: { title: 'PoseWear Image 1' }, inputs: { image: 'input.png' } },
+    '10': { class_type: 'SaveGLB', _meta: { title: 'PoseWear 3D Output' }, inputs: { mesh: ['2', 0] } },
+  }), 'utf8');
+  try {
+    const engine3d = localEngine({
+      POSEWEAR_LOCAL_ENGINE: 'comfyui',
+      POSEWEAR_LOCAL_URL: origin,
+      POSEWEAR_COMFY_3D_WORKFLOW: wf3dPath,
+    });
+    const form3d = new FormData();
+    form3d.set('mode', 'clay');
+    form3d.set('image', new Blob([bytes], { type: 'image/png' }), 'input.png');
+    const res3d = await localRequest(engine3d, new Request(preview + '/api/local/generate-3d', {
+      method: 'POST',
+      headers: { origin: preview, 'x-posewear-local': '1' },
+      body: form3d,
+    }));
+    assert.equal(res3d.status, 200);
+    assert.equal(res3d.headers.get('content-type'), 'model/gltf-binary');
+    const outGlb = await res3d.arrayBuffer();
+    assert.equal(Buffer.from(outGlb).length, glbBytes.length);
+    const viewerSrc = await readFile(new URL('../src/viewer3d.js', import.meta.url), 'utf8');
+    const ctx = { window: {}, TextDecoder, Float32Array, Uint32Array, Uint16Array, Uint8Array, Int16Array, Int8Array, DataView, Math, Error };
+    vm.runInNewContext(viewerSrc, ctx);
+    const parsedMesh = ctx.window.PoseWearViewer3D.parseGLB(outGlb);
+    assert.equal(parsedMesh.vertexCount, 4);
+    assert.equal(parsedMesh.faceCount, 4);
+    console.log('PASS local comfyui 3D generation and WebGL2 GLB parser');
+  } finally {
+    await rm(wf3dPath, { force: true });
+  }
   assert.equal((await request(null,'GET')).status,404);
 }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 const unavailable=await request(preset,'GET');

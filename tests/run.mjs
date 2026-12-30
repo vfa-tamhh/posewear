@@ -6,7 +6,11 @@ const directory = new URL('./', import.meta.url);
 // These suites serve source files and fixtures directly or start their own loopback server.
 const offlineSuites = [
   'build-post-regressions.mjs',
+  'clear-canvas-regressions.js',
+  'creative-update-regressions.js',
   'gallery-regressions.js',
+  'generation-plan-regressions.js',
+  'image-queue-regressions.js',
   'locale-regressions.js',
   'local-engine-regressions.mjs',
   'local-workspace-regressions.mjs',
@@ -15,6 +19,7 @@ const offlineSuites = [
   'pose-pair-regressions.js',
   'pose-picker-regressions.js',
   'provider-connection-regressions.js',
+  'relay-regressions.js',
   'reference-regressions.js',
   'theme-regressions.js',
   'v16-proxy.mjs',
